@@ -881,6 +881,7 @@ class SubscriptionManager {
       case SubscriptionErrorMessage():
         _applySubscriptionError(message.querySetId, message.error);
         _subscriptionErrorController.add(message);
+        _markReadyIfEverySetApplied();
       case ReducerResultMessage():
         _handleReducerResult(message);
         _reducerResultController.add(message);
@@ -891,15 +892,14 @@ class SubscriptionManager {
   }
 
   void _applySubscriptionError(int querySetId, String error) {
-    final tableNameMatch = RegExp(r'`(\w+)` is not a valid table')
-        .firstMatch(error);
+    final tableNameMatch = _badTableErrorRegex.firstMatch(error);
     if (tableNameMatch == null) {
       SdkLogger.e('Subscription error: $error');
       _completeSubscribeWaiter(querySetId);
       return;
     }
 
-    final badTable = tableNameMatch.group(1)!;
+    final badTable = (tableNameMatch.group(1) ?? tableNameMatch.group(2))!;
     final queries = _subscriptionsByQuerySetId[querySetId];
     if (queries == null) {
       SdkLogger.e(
@@ -1093,6 +1093,10 @@ class SubscriptionManager {
   EventContext _reconnectContext() => EventContext(
     myConnectionId: _connectionId,
     event: SubscribeAppliedEvent(),
+  );
+
+  static final _badTableErrorRegex = RegExp(
+    r'`(\w+)` is not a valid table|no such table: `(\w+)`',
   );
 
   static final _fromRegex = RegExp(
