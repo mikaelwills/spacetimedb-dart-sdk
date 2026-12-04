@@ -311,7 +311,10 @@ class SubscriptionManager {
           ? UnsubscribeFlags.sendDroppedRows
           : UnsubscribeFlags.defaultFlag,
     );
-    _connection.send(message.encode());
+    final heldByServer =
+        _subscriptionsByQuerySetId.containsKey(querySetId) ||
+        _forgottenOnCurrentSocket.remove(querySetId);
+    if (heldByServer) _connection.send(message.encode());
     final queries =
         _subscriptionsByQuerySetId.remove(querySetId) ??
         _everSubscribedQueriesByQuerySetId[querySetId];
@@ -319,7 +322,7 @@ class SubscriptionManager {
     _dropQuerySetEverywhere(
       querySetId,
       retainQueries: retainQueries,
-      serverSendsDroppedRows: sendDroppedRows,
+      serverSendsDroppedRows: sendDroppedRows && heldByServer,
     );
     if (retainQueries != null) {
       _mutationSyncer?.persistTableSnapshots(
@@ -331,6 +334,7 @@ class SubscriptionManager {
   bool forgetQuerySet(int querySetId) {
     final queries = _subscriptionsByQuerySetId.remove(querySetId);
     if (queries == null) return false;
+    if (_connection.isConnected) _forgottenOnCurrentSocket.add(querySetId);
     if (!_retainRowsOnUnsubscribe) return true;
     for (final table in cache.allTables) {
       if (!table.hasPrimaryKey) continue;
@@ -469,6 +473,7 @@ class SubscriptionManager {
       if (_disposed) return;
       if (state is Connected) {
         _frameGeneration++;
+        _forgottenOnCurrentSocket.clear();
         if (hasConnectedBefore) {
           _mutationSyncer?.resetRetryAttempts();
           _onReconnected();
@@ -490,6 +495,8 @@ class SubscriptionManager {
   }
 
   final Set<int> _querySetIdsDroppedBeforeFirstConnect = {};
+
+  final Set<int> _forgottenOnCurrentSocket = {};
 
   void _sendSetsSubscribedBeforeConnect() {
     final dropped = _querySetIdsDroppedBeforeFirstConnect.toList();
