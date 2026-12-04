@@ -32,12 +32,14 @@ class ServerPosition {
   @override
   bool operator ==(Object other) {
     return identical(this, other) ||
-        other is ServerPosition && x == other.x && y == other.y;
+        other is ServerPosition &&
+            fieldEquals(x, other.x) &&
+            fieldEquals(y, other.y);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([x, y]);
+    return Object.hashAll([fieldHash(x), fieldHash(y)]);
   }
 
   @override

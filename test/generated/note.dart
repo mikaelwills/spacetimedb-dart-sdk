@@ -67,16 +67,22 @@ class Note {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is Note &&
-            id == other.id &&
-            title == other.title &&
-            content == other.content &&
-            timestamp == other.timestamp &&
-            status == other.status;
+            fieldEquals(id, other.id) &&
+            fieldEquals(title, other.title) &&
+            fieldEquals(content, other.content) &&
+            fieldEquals(timestamp, other.timestamp) &&
+            fieldEquals(status, other.status);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([id, title, content, timestamp, status]);
+    return Object.hashAll([
+      fieldHash(id),
+      fieldHash(title),
+      fieldHash(content),
+      fieldHash(timestamp),
+      fieldHash(status),
+    ]);
   }
 
   @override

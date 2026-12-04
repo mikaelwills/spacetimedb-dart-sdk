@@ -49,14 +49,18 @@ class SessionMarker {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is SessionMarker &&
-            connectionId == other.connectionId &&
-            requestId == other.requestId &&
-            label == other.label;
+            fieldEquals(connectionId, other.connectionId) &&
+            fieldEquals(requestId, other.requestId) &&
+            fieldEquals(label, other.label);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([connectionId, requestId, label]);
+    return Object.hashAll([
+      fieldHash(connectionId),
+      fieldHash(requestId),
+      fieldHash(label),
+    ]);
   }
 
   @override

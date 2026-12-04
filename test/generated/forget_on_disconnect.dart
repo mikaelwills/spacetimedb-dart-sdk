@@ -28,12 +28,12 @@ class ForgetOnDisconnect {
   @override
   bool operator ==(Object other) {
     return identical(this, other) ||
-        other is ForgetOnDisconnect && identity == other.identity;
+        other is ForgetOnDisconnect && fieldEquals(identity, other.identity);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([identity]);
+    return Object.hashAll([fieldHash(identity)]);
   }
 
   @override

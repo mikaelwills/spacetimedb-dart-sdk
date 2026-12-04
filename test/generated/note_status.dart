@@ -89,12 +89,12 @@ class NoteStatusPublished extends NoteStatus {
   @override
   bool operator ==(Object other) {
     return identical(this, other) ||
-        other is NoteStatusPublished && value == other.value;
+        other is NoteStatusPublished && fieldEquals(value, other.value);
   }
 
   @override
   int get hashCode {
-    return value.hashCode;
+    return fieldHash(value);
   }
 
   @override

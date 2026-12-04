@@ -25,12 +25,13 @@ class SingleField {
 
   @override
   bool operator ==(Object other) {
-    return identical(this, other) || other is SingleField && id == other.id;
+    return identical(this, other) ||
+        other is SingleField && fieldEquals(id, other.id);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([id]);
+    return Object.hashAll([fieldHash(id)]);
   }
 
   @override

@@ -6,6 +6,8 @@ export 'spacetimedb_sdk.dart';
 export 'src/codec/bsatn_encoder.dart';
 export 'src/codec/bsatn_decoder.dart';
 
+export 'src/utils/field_equality.dart';
+
 // Cache internals needed by generated client
 export 'src/cache/client_cache.dart';
 export 'src/cache/row_decoder.dart';

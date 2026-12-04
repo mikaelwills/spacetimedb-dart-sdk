@@ -43,14 +43,18 @@ class CadenceItem {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is CadenceItem &&
-            id == other.id &&
-            cadence == other.cadence &&
-            label == other.label;
+            fieldEquals(id, other.id) &&
+            fieldEquals(cadence, other.cadence) &&
+            fieldEquals(label, other.label);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([id, cadence, label]);
+    return Object.hashAll([
+      fieldHash(id),
+      fieldHash(cadence),
+      fieldHash(label),
+    ]);
   }
 
   @override

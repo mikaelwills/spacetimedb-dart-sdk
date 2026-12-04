@@ -29,12 +29,14 @@ class Stage {
   @override
   bool operator ==(Object other) {
     return identical(this, other) ||
-        other is Stage && id == other.id && class_ == other.class_;
+        other is Stage &&
+            fieldEquals(id, other.id) &&
+            fieldEquals(class_, other.class_);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([id, class_]);
+    return Object.hashAll([fieldHash(id), fieldHash(class_)]);
   }
 
   @override

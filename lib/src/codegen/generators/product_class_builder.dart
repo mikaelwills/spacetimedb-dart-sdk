@@ -79,7 +79,9 @@ class ProductClassBuilder {
 
   Method _buildEquals(String className, ProductType productType) {
     final fields = _fieldNames(productType);
-    final comparisons = fields.map((f) => '$f == other.$f').join(' && ');
+    final comparisons = fields
+        .map((f) => 'fieldEquals($f, other.$f)')
+        .join(' && ');
     final body = comparisons.isEmpty
         ? 'return identical(this, other) || other is $className;'
         : 'return identical(this, other) || other is $className && $comparisons;';
@@ -101,7 +103,9 @@ class ProductClassBuilder {
   }
 
   Method _buildHashCode(ProductType productType) {
-    final hashArgs = _fieldNames(productType).join(', ');
+    final hashArgs = _fieldNames(
+      productType,
+    ).map((f) => 'fieldHash($f)').join(', ');
 
     return Method(
       (m) => m

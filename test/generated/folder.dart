@@ -41,14 +41,18 @@ class Folder {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is Folder &&
-            path == other.path &&
-            name == other.name &&
-            createdAt == other.createdAt;
+            fieldEquals(path, other.path) &&
+            fieldEquals(name, other.name) &&
+            fieldEquals(createdAt, other.createdAt);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([path, name, createdAt]);
+    return Object.hashAll([
+      fieldHash(path),
+      fieldHash(name),
+      fieldHash(createdAt),
+    ]);
   }
 
   @override
