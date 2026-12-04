@@ -873,7 +873,19 @@ class SubscriptionManager {
         _address = message.connectionId
             .map((b) => b.toRadixString(16).padLeft(2, '0'))
             .join();
-        _initialConnectionController.add(message);
+        final longLivedToken = _connection.token;
+        final echoesWebToken =
+            longLivedToken != null &&
+            message.token == webTokenSent(_connection);
+        _initialConnectionController.add(
+          echoesWebToken
+              ? InitialConnectionMessage(
+                  identity: message.identity,
+                  connectionId: message.connectionId,
+                  token: longLivedToken,
+                )
+              : message,
+        );
       case SubscribeApplied():
         _applySubscribeApplied(message)
             .whenComplete(_markReadyIfEverySetApplied);
