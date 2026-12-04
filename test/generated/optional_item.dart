@@ -59,15 +59,20 @@ class OptionalItem {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is OptionalItem &&
-            id == other.id &&
-            nickname == other.nickname &&
-            score == other.score &&
-            resolvedAt == other.resolvedAt;
+            fieldEquals(id, other.id) &&
+            fieldEquals(nickname, other.nickname) &&
+            fieldEquals(score, other.score) &&
+            fieldEquals(resolvedAt, other.resolvedAt);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([id, nickname, score, resolvedAt]);
+    return Object.hashAll([
+      fieldHash(id),
+      fieldHash(nickname),
+      fieldHash(score),
+      fieldHash(resolvedAt),
+    ]);
   }
 
   @override

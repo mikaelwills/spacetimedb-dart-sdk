@@ -41,14 +41,14 @@ class OwnedItem {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is OwnedItem &&
-            id == other.id &&
-            owner == other.owner &&
-            label == other.label;
+            fieldEquals(id, other.id) &&
+            fieldEquals(owner, other.owner) &&
+            fieldEquals(label, other.label);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([id, owner, label]);
+    return Object.hashAll([fieldHash(id), fieldHash(owner), fieldHash(label)]);
   }
 
   @override

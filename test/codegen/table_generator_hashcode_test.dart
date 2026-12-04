@@ -44,7 +44,7 @@ void main() {
         final schema = _schemaWithTable('single_field', ['id']);
         final code = TableGenerator(schema, schema.tables.first).generate();
 
-        expect(code, contains('return Object.hashAll([id]);'));
+        expect(code, contains('return Object.hashAll([fieldHash(id)]);'));
         expect(code, isNot(contains('return Object.hash(id);')));
       },
     );
@@ -53,7 +53,10 @@ void main() {
       final schema = _schemaWithTable('multi', ['id', 'name']);
       final code = TableGenerator(schema, schema.tables.first).generate();
 
-      expect(code, contains('return Object.hashAll([id, name]);'));
+      expect(
+        code,
+        contains('return Object.hashAll([fieldHash(id), fieldHash(name)]);'),
+      );
     });
   });
 }

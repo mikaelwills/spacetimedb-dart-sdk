@@ -51,14 +51,18 @@ class ScheduledTask {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is ScheduledTask &&
-            scheduledId == other.scheduledId &&
-            scheduledAt == other.scheduledAt &&
-            label == other.label;
+            fieldEquals(scheduledId, other.scheduledId) &&
+            fieldEquals(scheduledAt, other.scheduledAt) &&
+            fieldEquals(label, other.label);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([scheduledId, scheduledAt, label]);
+    return Object.hashAll([
+      fieldHash(scheduledId),
+      fieldHash(scheduledAt),
+      fieldHash(label),
+    ]);
   }
 
   @override

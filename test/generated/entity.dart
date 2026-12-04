@@ -57,16 +57,22 @@ class Entity {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is Entity &&
-            id == other.id &&
-            x == other.x &&
-            y == other.y &&
-            z == other.z &&
-            health == other.health;
+            fieldEquals(id, other.id) &&
+            fieldEquals(x, other.x) &&
+            fieldEquals(y, other.y) &&
+            fieldEquals(z, other.z) &&
+            fieldEquals(health, other.health);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([id, x, y, z, health]);
+    return Object.hashAll([
+      fieldHash(id),
+      fieldHash(x),
+      fieldHash(y),
+      fieldHash(z),
+      fieldHash(health),
+    ]);
   }
 
   @override

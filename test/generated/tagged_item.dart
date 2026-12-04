@@ -56,15 +56,20 @@ class TaggedItem {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is TaggedItem &&
-            id == other.id &&
-            name == other.name &&
-            tagIds == other.tagIds &&
-            labels == other.labels;
+            fieldEquals(id, other.id) &&
+            fieldEquals(name, other.name) &&
+            fieldEquals(tagIds, other.tagIds) &&
+            fieldEquals(labels, other.labels);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([id, name, tagIds, labels]);
+    return Object.hashAll([
+      fieldHash(id),
+      fieldHash(name),
+      fieldHash(tagIds),
+      fieldHash(labels),
+    ]);
   }
 
   @override

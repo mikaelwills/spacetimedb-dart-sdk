@@ -576,8 +576,10 @@ $fromJsonCases        final type => throw Exception('Unknown $enumName variant: 
         ),
       );
     } else {
-      final comparisons = fieldNames.map((f) => '$f == other.$f').join(' && ');
-      final hashArgs = fieldNames.join(', ');
+      final comparisons = fieldNames
+          .map((f) => 'fieldEquals($f, other.$f)')
+          .join(' && ');
+      final hashArgs = fieldNames.map((f) => 'fieldHash($f)').join(', ');
       final strParts = fieldNames.map((f) => '$f: \$$f').join(', ');
 
       b.methods.add(
@@ -607,7 +609,7 @@ $fromJsonCases        final type => throw Exception('Unknown $enumName variant: 
             ..returns = refer('int')
             ..body = Code(
               fieldNames.length == 1
-                  ? 'return $hashArgs.hashCode;'
+                  ? 'return $hashArgs;'
                   : 'return Object.hash($hashArgs);',
             ),
         ),

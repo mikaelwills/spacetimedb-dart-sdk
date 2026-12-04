@@ -39,13 +39,13 @@ class LiveConnection {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is LiveConnection &&
-            connectionId == other.connectionId &&
-            identity == other.identity;
+            fieldEquals(connectionId, other.connectionId) &&
+            fieldEquals(identity, other.identity);
   }
 
   @override
   int get hashCode {
-    return Object.hashAll([connectionId, identity]);
+    return Object.hashAll([fieldHash(connectionId), fieldHash(identity)]);
   }
 
   @override
