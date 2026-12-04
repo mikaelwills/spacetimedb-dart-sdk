@@ -57,6 +57,12 @@ bool connectSentToken(SpacetimeDbConnection connection) {
   return readConnectSentToken != null && readConnectSentToken();
 }
 
+final Expando<String? Function()> _webTokenSentReaders = Expando();
+
+@internal
+String? webTokenSent(SpacetimeDbConnection connection) =>
+    _webTokenSentReaders[connection]?.call();
+
 final Expando<void Function(String reason)> _identityChangeStoppers = Expando();
 
 @internal
@@ -116,6 +122,13 @@ void setSubscribeBatchUnsupported(
   _subscribeBatchesUnsupported[connection] = unsupported;
 }
 
+final Expando<bool> _webTokenExchangeForced = Expando();
+
+@visibleForTesting
+void forceWebTokenExchange(SpacetimeDbConnection connection) {
+  _webTokenExchangeForced[connection] = true;
+}
+
 final Expando<double Function()> _reconnectRandoms = Expando();
 
 @visibleForTesting
@@ -153,6 +166,7 @@ class SpacetimeDbConnection {
   int _attemptsAtDial = 0;
   bool _socketReceivedFrame = false;
   bool _connectSentToken = false;
+  String? _webTokenSent;
   Timer? _reconnectTimer;
   bool _shouldReconnect = false;
   int _nextRequestId = 1;
@@ -213,6 +227,7 @@ class SpacetimeDbConnection {
     _shouldReconnect = config.autoReconnect;
     setReconnectCloser(this, _closeForReconnect);
     _connectSentTokenReaders[this] = () => _connectSentToken;
+    _webTokenSentReaders[this] = () => _webTokenSent;
     _identityChangeStoppers[this] = _stopForIdentityChange;
     scheduleMicrotask(() => _updateQuality());
   }
@@ -388,11 +403,13 @@ class SpacetimeDbConnection {
         // decompress Brotli ourselves.
         queryParams['compression'] = 'None';
       }
-      if (kIsWeb && _currentToken != null) {
-        final wsToken = await _getWebSocketToken();
-        if (wsToken != null) {
-          queryParams['token'] = wsToken;
-        }
+      _webTokenSent = null;
+      final currentToken = _currentToken;
+      if ((kIsWeb || (_webTokenExchangeForced[this] ?? false)) &&
+          currentToken != null) {
+        final wsToken = await _getWebSocketToken(currentToken);
+        queryParams['token'] = wsToken;
+        _webTokenSent = wsToken;
       } else if (_currentToken != null) {
         headers['Authorization'] = 'Bearer $_currentToken';
       }
@@ -487,33 +504,27 @@ class SpacetimeDbConnection {
     );
   }
 
-  Future<String?> _getWebSocketToken() async {
-    if (_currentToken == null) return null;
+  Future<String> _getWebSocketToken(String longLivedToken) async {
+    final httpProtocol = ssl ? 'https' : 'http';
+    final url = Uri.parse('$httpProtocol://$host/v1/identity/websocket-token');
 
-    try {
-      final httpProtocol = ssl ? 'https' : 'http';
-      final url = Uri.parse(
-        '$httpProtocol://$host/v1/identity/websocket-token',
+    final response = await http.post(
+      url,
+      headers: {'Authorization': 'Bearer $longLivedToken'},
+    );
+
+    if (response.statusCode != 200) {
+      throw Exception(
+        'WebSocket token exchange failed, HTTP status code: '
+        '${response.statusCode}',
       );
-
-      final response = await http.post(
-        url,
-        headers: {'Authorization': 'Bearer $_currentToken'},
-      );
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data is! Map) return null;
-        final String token = data['token'] ?? '';
-        return token.isEmpty ? null : token;
-      } else {
-        SdkLogger.e('Failed to get WebSocket token: ${response.statusCode}');
-        return null;
-      }
-    } catch (e) {
-      SdkLogger.e('Error getting WebSocket token: $e');
-      return null;
     }
+    final data = jsonDecode(response.body);
+    final token = data is Map ? data['token'] : null;
+    if (token is! String || token.isEmpty) {
+      throw Exception('WebSocket token exchange returned no token');
+    }
+    return token;
   }
 
   void _updateState(ConnectionState newState) {
