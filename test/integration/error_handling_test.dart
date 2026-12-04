@@ -78,28 +78,17 @@ void main() {
       );
     });
 
-    test('Unsubscribe non-existent subscription returns error', () async {
-      const requestId = 1003;
+    test('Unsubscribing a set the server never held raises no error', () async {
       const fakeQuerySetId = 88888;
+      final errors = <SubscriptionErrorMessage>[];
+      final sub = env.subManager.onSubscriptionError.listen(errors.add);
 
-      final errorFuture = env.subManager.onSubscriptionError.firstWhere(
-        (err) => err.requestId == requestId,
-      );
+      env.subManager.unsubscribe(fakeQuerySetId, requestId: 1003);
+      final answered = await env.subManager.checkHealth();
+      await sub.cancel();
 
-      env.subManager.unsubscribe(fakeQuerySetId, requestId: requestId);
-
-      final error = await errorFuture.timeout(const Duration(seconds: 2));
-
-      expect(error.requestId, equals(requestId));
-      expect(error.querySetId, equals(fakeQuerySetId));
-      expect(error.error, isNotEmpty);
-
-      final errorMsg = error.error.toLowerCase();
-      expect(
-        errorMsg.contains('subscription not found') ||
-            errorMsg.contains('not found'),
-        isTrue,
-      );
+      expect(answered, isTrue);
+      expect(errors, isEmpty);
     });
 
     test(
