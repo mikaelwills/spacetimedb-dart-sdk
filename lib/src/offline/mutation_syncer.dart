@@ -332,7 +332,6 @@ class MutationSyncer implements MutationHandler {
     cancelRetry();
     _syncStateController.close();
     _mutationSyncResultController.close();
-    await _storage.dispose();
   }
 
   @visibleForTesting
