@@ -103,6 +103,13 @@ void main() {
       expect(clientContent, contains('Future<void> connect({'));
       expect(clientContent, contains('List<String>? initialSubscriptions,'));
       expect(clientContent, contains('Future<void> disconnect()'));
+      expect(clientContent, contains('Future<void> dispose() async {'));
+      expect(
+        clientContent,
+        contains(
+          'await subscriptions.dispose(); await connection.dispose();',
+        ),
+      );
 
       // Verify all files have proper headers
       expect(

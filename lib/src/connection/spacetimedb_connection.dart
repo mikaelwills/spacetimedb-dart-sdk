@@ -333,9 +333,16 @@ class SpacetimeDbConnection {
 
   Future<void> dispose() async {
     _connectAttempt++;
+    _shouldReconnect = false;
+    _cancelReconnectTimer();
     _firstFrameTimer?.cancel();
     _keepAlive?.stop();
-    await disconnect();
+    final channel = _channel;
+    _channel = null;
+    _negotiatedProtocol = NegotiatedWsProtocol.v2;
+    _dropHeldOutbound();
+    if (_state is! Disconnected) _updateState(const Disconnected());
+    await _closeChannel(channel);
     await _qualityController.close();
     await _stateController.close();
     await _messageController.close();

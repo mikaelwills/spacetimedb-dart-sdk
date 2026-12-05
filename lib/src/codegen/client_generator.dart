@@ -175,6 +175,7 @@ class ClientGenerator {
       b.methods.add(_buildCreateMethod(clientName));
       b.methods.add(_buildConnectMethod());
       b.methods.add(_buildDisconnectMethod());
+      b.methods.add(_buildDisposeMethod());
       b.methods.add(_buildLogoutMethod());
       b.methods.add(_buildGetAuthUrlMethod());
       b.methods.add(_buildParseTokenMethod());
@@ -488,6 +489,18 @@ if (initialSubscriptions != null && initialSubscriptions.isNotEmpty) {
         ..modifier = MethodModifier.async
         ..returns = refer('Future<void>')
         ..body = const Code('await connection.disconnect();'),
+    );
+  }
+
+  Method _buildDisposeMethod() {
+    return Method(
+      (m) => m
+        ..name = 'dispose'
+        ..modifier = MethodModifier.async
+        ..returns = refer('Future<void>')
+        ..body = const Code(
+          'await subscriptions.dispose(); await connection.dispose();',
+        ),
     );
   }
 
