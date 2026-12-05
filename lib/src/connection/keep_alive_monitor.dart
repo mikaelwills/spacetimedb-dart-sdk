@@ -34,6 +34,7 @@ class KeepAliveMonitor {
   final Duration _pongTimeout;
 
   static const int maxDeferredPings = 3;
+  static const int maxExcusedMisses = 2;
 
   // State
   Timer? _idleTimer;
@@ -42,6 +43,7 @@ class KeepAliveMonitor {
   bool _stopped = false;
   bool _workInFlight = false;
   int _deferredPings = 0;
+  int _excusedMisses = 0;
 
   KeepAliveMonitor({
     required void Function() onSendPing,
@@ -74,6 +76,7 @@ class KeepAliveMonitor {
       _timeoutTimer = null;
     }
     _deferredPings = 0;
+    _excusedMisses = 0;
 
     _armIdleTimer();
   }
@@ -88,6 +91,7 @@ class KeepAliveMonitor {
     _isAwaitingPong = false;
     _workInFlight = false;
     _deferredPings = 0;
+    _excusedMisses = 0;
   }
 
   void _armIdleTimer() {
@@ -132,7 +136,7 @@ class KeepAliveMonitor {
       alive = false;
     }
     if (_stopped || !_isAwaitingPong) return;
-    if (!alive) {
+    if (!alive || ++_excusedMisses >= maxExcusedMisses) {
       _declareDead();
       return;
     }

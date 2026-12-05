@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:spacetimedb_sdk/spacetimedb_sdk.dart';
 import 'package:test/test.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -572,6 +573,64 @@ void main() {
 
       expect(connection.state, isA<Connected>());
       expect(headers, ['Bearer $nearExpiry', 'Bearer $second']);
+    });
+  });
+
+  group('token provider timeout', () {
+    test('a provider that never completes leaves Connecting after connectTimeout', () {
+      fakeAsync((async) {
+        final never = Completer<String>();
+        var providerCalls = 0;
+        SilentWebSocketChannel? socket;
+        final states = <ConnectionState>[];
+        final connection = SpacetimeDbConnection(
+          host: 'localhost:3000',
+          database: 'notesdb',
+          initialToken: nearExpiry,
+          tokenProvider: () {
+            providerCalls++;
+            return never.future;
+          },
+          config: ConnectionConfig(
+            autoReconnect: true,
+            connectTimeout: const Duration(seconds: 2),
+            baseReconnectDelay: const Duration(milliseconds: 10),
+            maxReconnectDelay: const Duration(milliseconds: 10),
+            maxReconnectAttempts: 20,
+          ),
+          socketFactory:
+              (
+                uri,
+                protocols,
+                headers, {
+                connectTimeout = const Duration(seconds: 10),
+                pingInterval,
+              }) {
+                socket = SilentWebSocketChannel();
+                return socket!;
+              },
+        );
+        connection.onStateChanged.listen(states.add);
+        addTearDown(connection.dispose);
+
+        unawaited(connection.connect());
+        async.flushMicrotasks();
+        expect(connection.state, isA<Connected>());
+
+        unawaited(socket!.sink.close());
+        async.elapse(const Duration(milliseconds: 15));
+        expect(providerCalls, 1);
+        expect(connection.state, isA<Connecting>());
+
+        async.elapse(const Duration(milliseconds: 2000));
+        expect(
+          connection.state,
+          isNot(isA<Connecting>()),
+          reason: 'a provider that never answers is a failed dial',
+        );
+        expect(states.whereType<Connected>().length, 1);
+        expect(providerCalls, 1);
+      });
     });
   });
 }
