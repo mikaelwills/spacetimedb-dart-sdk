@@ -46,14 +46,11 @@ void main() {
         final connection = build(failTimes: 99);
         Object? connectError;
         Object? uncaught;
-        runZonedGuarded(
-          () {
-            unawaited(
-              connection.connect().catchError((Object e) => connectError = e),
-            );
-          },
-          (Object e, StackTrace _) => uncaught = e,
-        );
+        runZonedGuarded(() {
+          unawaited(
+            connection.connect().catchError((Object e) => connectError = e),
+          );
+        }, (Object e, StackTrace _) => uncaught = e);
         async.flushMicrotasks();
         expect(factoryCalls, equals(1), reason: 'the first dial failed');
 

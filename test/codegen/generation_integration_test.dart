@@ -106,9 +106,7 @@ void main() {
       expect(clientContent, contains('Future<void> dispose() async {'));
       expect(
         clientContent,
-        contains(
-          'await subscriptions.dispose(); await connection.dispose();',
-        ),
+        contains('await subscriptions.dispose(); await connection.dispose();'),
       );
 
       // Verify all files have proper headers
