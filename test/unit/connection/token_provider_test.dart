@@ -620,15 +620,27 @@ void main() {
           expect(connection.state, isA<Connected>());
 
           unawaited(socket!.sink.close());
-          async.elapse(const Duration(milliseconds: 15));
+          while (providerCalls == 0 &&
+              async.elapsed < const Duration(seconds: 5)) {
+            async.elapse(const Duration(milliseconds: 1));
+          }
           expect(providerCalls, 1);
+          final startedAt = async.elapsed;
           expect(connection.state, isA<Connecting>());
 
-          async.elapse(const Duration(milliseconds: 2000));
+          while (connection.state is Connecting &&
+              async.elapsed - startedAt < const Duration(seconds: 5)) {
+            async.elapse(const Duration(milliseconds: 1));
+          }
           expect(
             connection.state,
             isNot(isA<Connecting>()),
             reason: 'a provider that never answers is a failed dial',
+          );
+          expect(
+            async.elapsed - startedAt,
+            const Duration(seconds: 2),
+            reason: 'the attempt is failed at connectTimeout, not before',
           );
           expect(states.whereType<Connected>().length, 1);
           expect(providerCalls, 1);
