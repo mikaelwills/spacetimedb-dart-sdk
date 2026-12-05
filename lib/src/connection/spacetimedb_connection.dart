@@ -89,6 +89,7 @@ bool subscribeBatchUnsupported(SpacetimeDbConnection connection) =>
 const _internalErrorCloseCode = 1011;
 
 const _sessionBusyCloseCode = 4000;
+const _maxSessionBusyRetries = 20;
 
 const _sessionBusyMinDelay = Duration(milliseconds: 500);
 
@@ -178,6 +179,10 @@ class SpacetimeDbConnection {
   DateTime? _lastPingSent;
 
   WebSocketChannel? _channel;
+  StreamSubscription<dynamic>? _channelSubscription;
+  WebSocketChannel? _subscribedChannel;
+  Timer? _firstFrameTimer;
+  int _sessionBusyRetries = 0;
   NegotiatedWsProtocol _negotiatedProtocol = NegotiatedWsProtocol.v2;
 
   final List<Uint8List> _outboundQueue = <Uint8List>[];
@@ -254,24 +259,21 @@ class SpacetimeDbConnection {
   }
 
   Future<void> disconnect() async {
+    _connectAttempt++;
     if (_state is Disconnected) {
       return;
     }
     _shouldReconnect = false;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _firstFrameTimer?.cancel();
     _keepAlive?.stop();
     _updateState(const Disconnected());
-    await _channel?.sink.close();
+    final channel = _channel;
     _channel = null;
     _negotiatedProtocol = NegotiatedWsProtocol.v2;
-    if (_outboundQueue.isNotEmpty) {
-      SdkLogger.w(
-        'Dropping ${_outboundQueue.length} queued outbound message(s) on '
-        'disconnect',
-      );
-      _outboundQueue.clear();
-    }
+    _dropHeldOutbound();
+    await _closeChannel(channel);
   }
 
   void send(Uint8List data) {
@@ -330,6 +332,8 @@ class SpacetimeDbConnection {
   }
 
   Future<void> dispose() async {
+    _connectAttempt++;
+    _firstFrameTimer?.cancel();
     _keepAlive?.stop();
     await disconnect();
     await _qualityController.close();
@@ -389,6 +393,7 @@ class SpacetimeDbConnection {
     await _refreshTokenIfNeeded(attempt);
     if (_state is! Connecting || attempt != _connectAttempt) return;
 
+    WebSocketChannel? channel;
     try {
       final protocol = ssl ? 'wss' : 'ws';
       var uri = Uri.parse('$protocol://$host/v1/database/$database/subscribe');
@@ -408,6 +413,7 @@ class SpacetimeDbConnection {
       if ((kIsWeb || (_webTokenExchangeForced[this] ?? false)) &&
           currentToken != null) {
         final wsToken = await _getWebSocketToken(currentToken);
+        if (attempt != _connectAttempt) return;
         queryParams['token'] = wsToken;
         _webTokenSent = wsToken;
       } else if (_currentToken != null) {
@@ -424,7 +430,10 @@ class SpacetimeDbConnection {
           queryParams.containsKey('token');
 
       await _closeOldChannel();
-      _channel = _socketFactory(
+      if (attempt != _connectAttempt) return;
+      _reconnectTimer?.cancel();
+      _reconnectTimer = null;
+      final dialed = _socketFactory(
         uri,
         kPreferredWsProtocols,
         headers,
@@ -434,10 +443,16 @@ class SpacetimeDbConnection {
         // expose WS ping/pong to JS).
         pingInterval: kIsWeb ? null : config.pingInterval,
       );
-      await _channel!.ready;
-      _negotiatedProtocol = normalizeWsProtocol(_channel!.protocol);
+      channel = dialed;
+      _channel = dialed;
+      await dialed.ready;
+      if (attempt != _connectAttempt) {
+        await _closeChannel(dialed);
+        return;
+      }
+      _negotiatedProtocol = normalizeWsProtocol(dialed.protocol);
       SdkLogger.i('Negotiated WebSocket protocol: ${_negotiatedProtocol.name}');
-      _setupMessageListener();
+      _setupMessageListener(dialed);
       if (kIsWeb || config.appLevelKeepAlive) {
         _setupKeepAlive();
       }
@@ -445,10 +460,16 @@ class SpacetimeDbConnection {
       _hasEverConnected = true;
       _reconnectAttempts = 0;
       _updateQuality();
+      _armFirstFrameDeadline(attempt);
     } catch (e) {
+      if (channel != null) {
+        if (identical(_channel, channel)) _channel = null;
+        unawaited(_closeChannel(channel));
+      }
+      if (attempt != _connectAttempt) return;
       SdkLogger.e('Connection failed: $e');
+      _dropHeldOutbound();
       _updateState(const Disconnected());
-      _channel = null;
 
       if (_isAuthFailure(e.toString())) {
         throw SpacetimeDbAuthException(
@@ -575,20 +596,74 @@ class SpacetimeDbConnection {
   Future<void> _closeOldChannel() async {
     final old = _channel;
     _channel = null;
-    if (old == null) return;
+    _dropHeldOutbound();
+    await _closeChannel(old);
+  }
+
+  Future<void> _closeChannel(WebSocketChannel? channel) async {
+    if (channel == null) return;
     try {
-      await old.sink.close().timeout(config.connectTimeout);
+      await channel.sink.close().timeout(config.connectTimeout);
     } catch (e) {
-      SdkLogger.w('Old socket did not close cleanly: $e');
+      SdkLogger.w('Socket did not close cleanly: $e');
+    }
+    if (identical(_subscribedChannel, channel)) {
+      final sub = _channelSubscription;
+      _channelSubscription = null;
+      _subscribedChannel = null;
+      if (sub != null) unawaited(sub.cancel());
     }
   }
 
-  void _setupMessageListener() {
-    final channel = _channel!;
-    channel.stream.listen(
+  void _armFirstFrameDeadline(int generation) {
+    _firstFrameTimer?.cancel();
+    if (_socketReceivedFrame) return;
+    _firstFrameTimer = Timer(config.connectTimeout, () {
+      if (generation != _connectAttempt ||
+          _state is! Connected ||
+          _socketReceivedFrame) {
+        return;
+      }
+      _declareDead('no frame within ${config.connectTimeout.inSeconds}s');
+    });
+  }
+
+  void _declareDead(String reason) {
+    SdkLogger.w('Connection declared dead: $reason');
+    _firstFrameTimer?.cancel();
+    _keepAlive?.stop();
+    if (_state is! Connected) {
+      _channel?.sink.close();
+      return;
+    }
+    _connectAttempt++;
+    final channel = _channel;
+    _channel = null;
+    _dropHeldOutbound();
+    unawaited(_closeChannel(channel));
+    if (!config.autoReconnect) {
+      _updateState(
+        Reconnecting(
+          attempt: _reconnectAttempts,
+          nextDelay: _getReconnectDelay(_reconnectAttempts),
+        ),
+      );
+    } else if (_shouldReconnect) {
+      _attemptReconnect();
+    } else {
+      _updateState(const Disconnected());
+    }
+  }
+
+  void _setupMessageListener(WebSocketChannel channel) {
+    _subscribedChannel = channel;
+    _channelSubscription = channel.stream.listen(
       (dynamic data) {
+        if (_isStaleChannel(channel)) return;
         if (!_socketReceivedFrame) {
           _socketReceivedFrame = true;
+          _sessionBusyRetries = 0;
+          _firstFrameTimer?.cancel();
           _releaseHeldOutbound();
         }
         _keepAlive?.notifyMessageReceived();
@@ -608,6 +683,7 @@ class SpacetimeDbConnection {
         }
       },
       onError: (error) {
+        if (_isStaleChannel(channel)) return;
         final errorMsg = 'WebSocket error: $error';
         SdkLogger.e(errorMsg);
         _lastError = errorMsg;
@@ -625,7 +701,9 @@ class SpacetimeDbConnection {
         _keepAlive?.stop();
         _dropHeldOutbound();
 
-        if (_isSessionBusyRefusal) {
+        _firstFrameTimer?.cancel();
+        if (_isSessionBusyRefusal &&
+            _sessionBusyRetries < _maxSessionBusyRetries) {
           _retrySessionBusy();
           return;
         }
@@ -688,6 +766,7 @@ class SpacetimeDbConnection {
       _channel?.closeCode == _sessionBusyCloseCode;
 
   void _retrySessionBusy() {
+    _sessionBusyRetries++;
     _reconnectAttempts = _attemptsAtDial;
     _channel = null;
     final backoff = _getReconnectDelay(math.max(_reconnectAttempts, 1));
@@ -703,6 +782,7 @@ class SpacetimeDbConnection {
   }
 
   void _scheduleReconnectTimer(Duration delay) {
+    _reconnectTimer?.cancel();
     _reconnectTimer = Timer(delay, () async {
       _updateState(const Disconnected());
       try {
@@ -763,19 +843,25 @@ class SpacetimeDbConnection {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _keepAlive?.stop();
+    _firstFrameTimer?.cancel();
+    _connectAttempt++;
     _updateState(FatalError(message: reason));
-    _channel?.sink.close();
+    final channel = _channel;
+    _channel = null;
+    _dropHeldOutbound();
+    unawaited(_closeChannel(channel));
   }
 
   void _closeForReconnect(String reason) {
     SdkLogger.w('Closing socket for reconnect: $reason');
-    _keepAlive?.stop();
-    _channel?.sink.close();
+    _declareDead(reason);
   }
 
   void _write(Uint8List data) {
+    final channel = _channel;
+    if (channel == null) return;
     if (!_shouldBatch || !_socketReceivedFrame) {
-      _channel!.sink.add(data);
+      channel.sink.add(data);
       return;
     }
     _outboundQueue.add(Uint8List.fromList(data));
@@ -792,9 +878,11 @@ class SpacetimeDbConnection {
       _scheduleOutboundFlush();
       return;
     }
+    final channel = _channel;
+    if (channel == null) return;
     final held = List.of(_outboundQueue);
     _outboundQueue.clear();
-    held.forEach(_channel!.sink.add);
+    held.forEach(channel.sink.add);
   }
 
   void _dropHeldOutbound() {
