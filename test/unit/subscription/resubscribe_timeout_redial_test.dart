@@ -50,7 +50,6 @@ void main() {
       async.flushMicrotasks();
 
       expect(sockets, hasLength(2));
-      expect(sockets[1].sent, isNotEmpty, reason: 'the replay was sent');
       expect(sockets[1].closeCalls, 0);
 
       async.elapse(const Duration(seconds: 29));

@@ -335,7 +335,8 @@ void main() {
   });
 
   group('a late reply to a timed-out batch', () {
-    test('is applied without a close, and a new batch clears the record', () {
+    test('is applied after the timeout closed the socket, and a new batch '
+        'clears the record', () {
       fakeAsync((async) {
         final f = _Fixture();
         f.establish();
@@ -350,7 +351,9 @@ void main() {
         f.reply(batch.requestId, [1, 2, 3]);
         async.flushMicrotasks();
 
-        expect(f.connection.closeForReconnectReasons, isEmpty);
+        expect(f.connection.closeForReconnectReasons, [
+          'resubscribe timed out',
+        ]);
         expect(f.applied.map((a) => a.querySetId), [1, 2, 3]);
         expect(f.allRows, containsAll(['1x', '2x', '3x']));
         expect(f.manager.subscriptionsReady.value, isTrue);
@@ -362,7 +365,7 @@ void main() {
         f.reply(batch.requestId, [1, 2, 3]);
         async.flushMicrotasks();
 
-        expect(f.connection.closeForReconnectReasons, hasLength(1));
+        expect(f.connection.closeForReconnectReasons, hasLength(2));
 
         f.dispose();
         async.flushMicrotasks();
