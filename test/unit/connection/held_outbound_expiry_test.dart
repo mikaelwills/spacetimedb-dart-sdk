@@ -32,25 +32,27 @@ SpacetimeDbConnection _connection(List<SilentWebSocketChannel> sockets) =>
     );
 
 void main() {
-  test('a silent socket is declared dead after connectTimeout and redialled',
-      () {
-    fakeAsync((async) {
-      final sockets = <SilentWebSocketChannel>[];
-      final connection = _connection(sockets);
-      connection.connect();
-      async.flushMicrotasks();
-      expect(connection.state, isA<Connected>());
+  test(
+    'a silent socket is declared dead after connectTimeout and redialled',
+    () {
+      fakeAsync((async) {
+        final sockets = <SilentWebSocketChannel>[];
+        final connection = _connection(sockets);
+        connection.connect();
+        async.flushMicrotasks();
+        expect(connection.state, isA<Connected>());
 
-      final states = <ConnectionState>[];
-      connection.onStateChanged.listen(states.add);
-      async.elapse(const Duration(seconds: 9));
-      async.flushMicrotasks();
+        final states = <ConnectionState>[];
+        connection.onStateChanged.listen(states.add);
+        async.elapse(const Duration(seconds: 9));
+        async.flushMicrotasks();
 
-      expect(states.whereType<Reconnecting>(), isNotEmpty);
-      expect(sockets, hasLength(2));
-      expect(sockets.first.closeCalls, 1);
-    });
-  });
+        expect(states.whereType<Reconnecting>(), isNotEmpty);
+        expect(sockets, hasLength(2));
+        expect(sockets.first.closeCalls, 1);
+      });
+    },
+  );
 
   test('a send held before the first frame never reaches any sink', () {
     fakeAsync((async) {
