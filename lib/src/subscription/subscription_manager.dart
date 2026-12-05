@@ -572,6 +572,7 @@ class SubscriptionManager {
                         'reconnect',
                       );
                       _completeSubscribeWaiter(entry.key);
+                      closeForReconnect(_connection, 'resubscribe timed out');
                       return false;
                     },
                   ),
@@ -642,6 +643,7 @@ class SubscriptionManager {
             'retaining every set for the next reconnect',
           );
           batch.querySetIds.forEach(_completeSubscribeWaiter);
+          closeForReconnect(_connection, 'resubscribe timed out');
           return false;
         },
       );
