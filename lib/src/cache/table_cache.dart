@@ -59,8 +59,9 @@ class TableCache<T> {
   final Map<dynamic, _AutoDisposeNotifier<T?>> _rowNotifiers = {};
 
   final ValueNotifier<List<T>> rows = ValueNotifier<List<T>>([]);
-  final ValueNotifier<TransactionBatch<T>?> lastBatch =
-      ValueNotifier<TransactionBatch<T>?>(null);
+  final _TransientNotifier<TransactionBatch<T>> _lastBatch =
+      _TransientNotifier<TransactionBatch<T>>();
+  ValueNotifier<TransactionBatch<T>?> get lastBatch => _lastBatch;
 
   final StreamController<TableInsertEvent<T>> _onInsertController =
       StreamController<TableInsertEvent<T>>.broadcast(sync: true);
@@ -1183,8 +1184,7 @@ class TableCache<T> {
   }
 
   void _publishTransientBatch(TransactionBatch<T> batch) {
-    lastBatch.value = batch;
-    lastBatch.value = null;
+    _lastBatch.publish(batch);
   }
 
   @internal
@@ -1255,5 +1255,27 @@ class _AutoDisposeNotifier<T> extends ValueNotifier<T> {
   void dispose() {
     _disposed = true;
     super.dispose();
+  }
+}
+
+class _TransientNotifier<V> extends ValueNotifier<V?> {
+  V? _current;
+
+  _TransientNotifier() : super(null);
+
+  @override
+  V? get value => _current;
+
+  @override
+  set value(V? newValue) {
+    if (_current == newValue) return;
+    _current = newValue;
+    notifyListeners();
+  }
+
+  void publish(V newValue) {
+    _current = newValue;
+    notifyListeners();
+    _current = null;
   }
 }
