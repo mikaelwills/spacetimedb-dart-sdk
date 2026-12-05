@@ -108,4 +108,70 @@ void main() {
       });
     });
   });
+
+  group('KeepAliveMonitor excused misses', () {
+    test('HTTP excuses one missed pong, then two in a row declare dead', () {
+      fakeAsync((async) {
+        var disconnects = 0;
+        final monitor = KeepAliveMonitor(
+          onSendPing: () {},
+          onDisconnect: () => disconnects++,
+          confirmServerAlive: () async => true,
+          idleThreshold: const Duration(seconds: 1),
+          pongTimeout: const Duration(seconds: 1),
+        );
+
+        async.elapse(const Duration(seconds: 2));
+        expect(disconnects, 0, reason: 'one excused miss keeps the socket');
+
+        async.elapse(const Duration(seconds: 2));
+        expect(
+          disconnects,
+          1,
+          reason: 'the second excused miss in a row declares dead',
+        );
+
+        monitor.stop();
+      });
+    });
+
+    test('an inbound frame between rounds resets the excused count', () {
+      fakeAsync((async) {
+        var disconnects = 0;
+        final monitor = KeepAliveMonitor(
+          onSendPing: () {},
+          onDisconnect: () => disconnects++,
+          confirmServerAlive: () async => true,
+          idleThreshold: const Duration(seconds: 1),
+          pongTimeout: const Duration(seconds: 1),
+        );
+
+        for (var i = 0; i < 5; i++) {
+          async.elapse(const Duration(seconds: 2));
+          monitor.notifyMessageReceived();
+        }
+        expect(disconnects, 0, reason: 'every round had a frame to reset it');
+
+        monitor.stop();
+      });
+    });
+
+    test('three idle-plus-timeout rounds with no frame call onDisconnect', () {
+      fakeAsync((async) {
+        var disconnects = 0;
+        final monitor = KeepAliveMonitor(
+          onSendPing: () {},
+          onDisconnect: () => disconnects++,
+          confirmServerAlive: () async => true,
+          idleThreshold: const Duration(seconds: 1),
+          pongTimeout: const Duration(seconds: 1),
+        );
+
+        async.elapse(const Duration(seconds: 6));
+        expect(disconnects, 1);
+
+        monitor.stop();
+      });
+    });
+  });
 }

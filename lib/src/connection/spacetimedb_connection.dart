@@ -516,7 +516,7 @@ class SpacetimeDbConnection {
 
     final String fresh;
     try {
-      fresh = await provider();
+      fresh = await provider().timeout(config.connectTimeout);
     } catch (e) {
       if (attempt != _connectAttempt) return;
       _failTokenRefresh('$e');
@@ -542,10 +542,9 @@ class SpacetimeDbConnection {
     final httpProtocol = ssl ? 'https' : 'http';
     final url = Uri.parse('$httpProtocol://$host/v1/identity/websocket-token');
 
-    final response = await http.post(
-      url,
-      headers: {'Authorization': 'Bearer $longLivedToken'},
-    );
+    final response = await http
+        .post(url, headers: {'Authorization': 'Bearer $longLivedToken'})
+        .timeout(config.connectTimeout);
 
     if (response.statusCode != 200) {
       throw Exception(

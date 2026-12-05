@@ -92,7 +92,7 @@ void main() {
       });
     });
 
-    test('keeps the socket however many late pongs the server answers for', () {
+    test('declares dead at the second excused miss in a row, however many checks the server answers', () {
       fakeAsync((async) {
         var disconnects = 0;
         final monitor = _monitor(
@@ -101,8 +101,14 @@ void main() {
         );
 
         final cycle = _second * 2;
+        async.elapse(cycle);
+        expect(disconnects, 0, reason: 'one excused miss keeps the socket');
         async.elapse(cycle * _latePongCycles);
-        expect(disconnects, 0);
+        expect(
+          disconnects,
+          1,
+          reason: 'no frame arrived, so the second excused miss is dead',
+        );
         monitor.stop();
       });
     });
