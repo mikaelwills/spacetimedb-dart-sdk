@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:test/test.dart';
 import 'package:spacetimedb_sdk/spacetimedb_sdk.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -92,6 +94,36 @@ void main() {
         expect(factoryCalls, equals(3));
       },
     );
+
+    test('enabled: disconnect() during the initial retry delay stops the '
+        'redial', () {
+      fakeAsync((async) {
+        final connection = build(
+          const ConnectionConfig(
+            autoReconnect: false,
+            baseReconnectDelay: Duration(seconds: 5),
+            maxReconnectDelay: Duration(seconds: 5),
+            maxReconnectAttempts: 5,
+            retryInitialConnect: true,
+          ),
+          failTimes: 99,
+        );
+        Object? error;
+        unawaited(connection.connect().catchError((Object e) => error = e));
+        async.flushMicrotasks();
+        expect(factoryCalls, equals(1));
+
+        unawaited(connection.disconnect());
+        async.elapse(const Duration(minutes: 1));
+        async.flushMicrotasks();
+
+        expect(factoryCalls, equals(1), reason: 'no dial after disconnect');
+        expect(connection.state, isA<Disconnected>());
+        expect(error, isA<SpacetimeDbConnectionException>());
+        unawaited(connection.dispose());
+        async.flushMicrotasks();
+      });
+    });
 
     test('enabled: terminal failure is still observable once attempts are '
         'exhausted', () async {

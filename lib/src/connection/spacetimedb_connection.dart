@@ -169,6 +169,7 @@ class SpacetimeDbConnection {
   bool _connectSentToken = false;
   String? _webTokenSent;
   Timer? _reconnectTimer;
+  Completer<void>? _retryWait;
   bool _shouldReconnect = false;
   int _nextRequestId = 1;
 
@@ -260,12 +261,11 @@ class SpacetimeDbConnection {
 
   Future<void> disconnect() async {
     _connectAttempt++;
+    _cancelReconnectTimer();
     if (_state is Disconnected) {
       return;
     }
     _shouldReconnect = false;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = null;
     _firstFrameTimer?.cancel();
     _keepAlive?.stop();
     _updateState(const Disconnected());
@@ -372,8 +372,15 @@ class SpacetimeDbConnection {
           'Initial connect attempt $attempt failed ($e); '
           'retrying in ${delay.inSeconds}s',
         );
+        final generation = _connectAttempt;
         _updateState(Reconnecting(attempt: attempt, nextDelay: delay));
-        await Future<void>.delayed(delay);
+        await _waitForRetry(delay);
+        if (generation != _connectAttempt) {
+          throw SpacetimeDbConnectionException(
+            'Initial connect cancelled by a disconnect or a newer connect',
+            lastKnownState: const Disconnected(),
+          );
+        }
         if (_state is FatalError) rethrow;
       }
     }
@@ -388,6 +395,7 @@ class SpacetimeDbConnection {
     _socketReceivedFrame = false;
     _shouldReconnect = true;
     _updateState(const Connecting());
+    _cancelReconnectTimer();
 
     final attempt = ++_connectAttempt;
     await _refreshTokenIfNeeded(attempt);
@@ -431,8 +439,6 @@ class SpacetimeDbConnection {
 
       await _closeOldChannel();
       if (attempt != _connectAttempt) return;
-      _reconnectTimer?.cancel();
-      _reconnectTimer = null;
       final dialed = _socketFactory(
         uri,
         kPreferredWsProtocols,
@@ -708,7 +714,8 @@ class SpacetimeDbConnection {
           return;
         }
 
-        if (_state is Connecting) {
+        final willRedial = config.autoReconnect && _shouldReconnect;
+        if (_state is Connecting || (_state is Connected && !willRedial)) {
           _updateState(const Disconnected());
         } else if (_state is Connected) {
           _updateState(
@@ -783,7 +790,10 @@ class SpacetimeDbConnection {
 
   void _scheduleReconnectTimer(Duration delay) {
     _reconnectTimer?.cancel();
+    final generation = _connectAttempt;
     _reconnectTimer = Timer(delay, () async {
+      if (generation != _connectAttempt || _state is! Reconnecting) return;
+      _reconnectTimer = null;
       _updateState(const Disconnected());
       try {
         await connect();
@@ -794,9 +804,30 @@ class SpacetimeDbConnection {
         _shouldReconnect = false;
         _updateState(const AuthError(message: 'Token invalid or expired'));
       } catch (e) {
+        if (_state is Connecting || _state is Connected) return;
         await _attemptReconnect();
       }
     });
+  }
+
+  Future<void> _waitForRetry(Duration delay) {
+    final wait = Completer<void>();
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(delay, () {
+      _reconnectTimer = null;
+      _retryWait = null;
+      if (!wait.isCompleted) wait.complete();
+    });
+    _retryWait = wait;
+    return wait.future;
+  }
+
+  void _cancelReconnectTimer() {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    final wait = _retryWait;
+    _retryWait = null;
+    if (wait != null && !wait.isCompleted) wait.complete();
   }
 
   void _setupKeepAlive() {
@@ -840,8 +871,7 @@ class SpacetimeDbConnection {
   void _stopForIdentityChange(String reason) {
     SdkLogger.e('Stopping reconnect: $reason');
     _shouldReconnect = false;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = null;
+    _cancelReconnectTimer();
     _keepAlive?.stop();
     _firstFrameTimer?.cancel();
     _connectAttempt++;

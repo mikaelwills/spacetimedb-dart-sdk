@@ -72,4 +72,8 @@ class SilentWebSocketChannel extends StreamChannelMixin<dynamic>
   void fail(Object error) {
     if (!_inbound.isClosed) _inbound.addError(error);
   }
+
+  void serverClose() {
+    if (!_inbound.isClosed) unawaited(_inbound.close());
+  }
 }
