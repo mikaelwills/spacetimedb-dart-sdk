@@ -129,6 +129,7 @@ void main() {
         _ctx,
       );
 
+      expect(published.fireCount, equals(1));
       expect(lastPublishedBatch(published)?.inserts.length, equals(1));
       expect(table.lastBatch.value, isNull);
     });
