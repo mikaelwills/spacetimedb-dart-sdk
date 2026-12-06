@@ -3,8 +3,6 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spacetimedb_sdk/codegen.dart';
 import 'package:spacetimedb_sdk/protocol.dart';
-import 'package:spacetimedb_sdk/src/events/table_event.dart';
-import 'package:spacetimedb_sdk/src/events/transaction_batch.dart';
 
 import '../../helpers/value_notifier_helpers.dart';
 

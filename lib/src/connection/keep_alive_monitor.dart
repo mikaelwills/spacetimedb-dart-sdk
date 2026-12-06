@@ -48,12 +48,11 @@ class KeepAliveMonitor {
   KeepAliveMonitor({
     required void Function() onSendPing,
     required void Function() onDisconnect,
-    Future<bool> Function()? confirmServerAlive,
+    this._confirmServerAlive,
     this._idleThreshold = const Duration(seconds: 30),
     this._pongTimeout = const Duration(seconds: 5),
   }) : _sendPingCallback = onSendPing,
-       _onTimeoutCallback = onDisconnect,
-       _confirmServerAlive = confirmServerAlive {
+       _onTimeoutCallback = onDisconnect {
     _armIdleTimer();
   }
 

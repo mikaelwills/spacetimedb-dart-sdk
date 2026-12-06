@@ -5,7 +5,6 @@ import 'package:test/test.dart';
 import 'package:spacetimedb_sdk/src/connection/keep_alive_monitor.dart';
 
 const _second = Duration(seconds: 1);
-const _settleMargin = Duration(milliseconds: 100);
 const _pastPongTimeout = Duration(milliseconds: 2100);
 const _latePongCycles = 500;
 
