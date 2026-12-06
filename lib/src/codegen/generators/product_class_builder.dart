@@ -103,9 +103,9 @@ class ProductClassBuilder {
   }
 
   Method _buildHashCode(ProductType productType) {
-    final hashArgs = _fieldNames(
-      productType,
-    ).map((f) => 'fieldHash($f)').join(', ');
+    final hashArgs = _fieldNames(productType)
+        .map((f) => 'fieldHash($f)')
+        .join(', ');
 
     return Method(
       (m) => m

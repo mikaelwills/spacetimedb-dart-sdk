@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:fake_async/fake_async.dart';
 import 'package:test/test.dart';
 import 'package:spacetimedb_sdk/spacetimedb_sdk.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../mocks/silent_socket.dart';
 

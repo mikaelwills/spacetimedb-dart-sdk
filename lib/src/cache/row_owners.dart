@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart';
-
 class RowOwners {
   int? _single;
   Set<int>? _multiple;
@@ -8,7 +6,6 @@ class RowOwners {
 
   bool get isNotEmpty => !isEmpty;
 
-  @visibleForTesting
   bool get hasSharedOwnerSet => _multiple != null;
 
   Iterable<int> get ids {

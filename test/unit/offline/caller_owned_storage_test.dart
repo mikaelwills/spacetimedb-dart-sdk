@@ -3,8 +3,6 @@ import 'dart:typed_data';
 
 import 'package:test/test.dart';
 import 'package:spacetimedb_sdk/codegen.dart';
-import 'package:spacetimedb_sdk/src/offline/impl/json_file_storage.dart';
-import 'package:spacetimedb_sdk/src/offline/pending_mutation.dart';
 
 import '../../mocks/mock_connection.dart';
 

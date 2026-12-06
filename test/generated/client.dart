@@ -320,6 +320,11 @@ class SpacetimeDbClient {
     await connection.disconnect();
   }
 
+  Future<void> dispose() async {
+    await subscriptions.dispose();
+    await connection.dispose();
+  }
+
   Future<void> logout() async {
     await _authStorage.clearToken();
     await connection.disconnect();

@@ -1,11 +1,8 @@
 import 'dart:math' as math;
 
-import 'package:meta/meta.dart';
-
 const double _minJitterFraction = 0.5;
 const int _maxBackoffExponent = 30;
 
-@visibleForTesting
 Duration reconnectDelay(
   int attempt,
   double random, {
