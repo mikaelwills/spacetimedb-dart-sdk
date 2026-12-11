@@ -97,9 +97,9 @@ class ProductJsonExpressions {
 
     return switch (inner) {
       RefType() =>
-        "(json['$jsonKey'] ?? []).cast<Map<String, dynamic>>().map((e) => $innerDartType.fromJson(e)).toList()",
+        "(json['$jsonKey'] ?? []).cast<Map<String, dynamic>>().map<$innerDartType>((e) => $innerDartType.fromJson(e)).toList()",
       PrimitiveType(kind: PrimitiveKind.u64 || PrimitiveKind.i64) =>
-        "(json['$jsonKey'] ?? []).cast<int>().map((e) => Int64(e)).toList()",
+        "(json['$jsonKey'] ?? []).cast<int>().map<Int64>((e) => Int64(e)).toList()",
       _ => "List<$innerDartType>.from(json['$jsonKey'] ?? [])",
     };
   }
