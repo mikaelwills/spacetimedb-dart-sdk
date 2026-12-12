@@ -52,12 +52,12 @@ void main() {
     expect(held.matches(runningRow), isFalse);
   });
 
-  test('a view called with arguments is read as its table', () {
+  test('a view called with arguments names its view but tests no rows', () {
     final held = HeldQuery.parse(
       "SELECT * FROM \"calendar_range\"('2026-01-01', '2026-02-01')",
     );
     expect(held.tableName, 'calendar_range');
-    expect(held.canTestRows, isTrue);
+    expect(held.canTestRows, isFalse);
   });
 
   test('a join is reported as unsupported instead of guessed', () {

@@ -14,6 +14,9 @@ class HeldQuery {
       return HeldQuery._(sql, null, null, 'not a SELECT * FROM <table> query');
     }
     final tableName = match.namedGroup('quoted') ?? match.namedGroup('bare')!;
+    if (_hasArguments(match)) {
+      return HeldQuery._(sql, tableName, null, _viewArgumentsReason);
+    }
     final whereClause = match.namedGroup('where');
     if (whereClause == null) return HeldQuery._(sql, tableName, null, null);
     try {
@@ -22,6 +25,12 @@ class HeldQuery {
       return HeldQuery._(sql, tableName, null, unsupported.reason);
     }
   }
+
+  static const String _viewArgumentsReason =
+      'a view called with arguments cannot test rows';
+
+  static bool _hasArguments(RegExpMatch match) =>
+      match.namedGroup('arguments') != null;
 
   static final RegExp _selectPattern = RegExp(
     r'^SELECT\s+\*\s+FROM\s+(?:"(?<quoted>[^"]+)"|(?<bare>[A-Za-z_][A-Za-z0-9_]*))'

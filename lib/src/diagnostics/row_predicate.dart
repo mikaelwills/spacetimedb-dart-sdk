@@ -40,14 +40,23 @@ class _Either extends RowPredicate {
 
 typedef _Verdict = bool Function(int comparison);
 
-const Map<String, _Verdict> _verdicts = {
-  '=': _isEqual,
-  '!=': _isDifferent,
-  '<>': _isDifferent,
-  '<': _isLess,
-  '<=': _isLessOrEqual,
-  '>': _isGreater,
-  '>=': _isGreaterOrEqual,
+final BigInt _int64Limit = BigInt.one << 63;
+
+class _ComparisonOperator {
+  const _ComparisonOperator(this.verdict, {required this.ordered});
+
+  final _Verdict verdict;
+  final bool ordered;
+}
+
+const Map<String, _ComparisonOperator> _operators = {
+  '=': _ComparisonOperator(_isEqual, ordered: false),
+  '!=': _ComparisonOperator(_isDifferent, ordered: false),
+  '<>': _ComparisonOperator(_isDifferent, ordered: false),
+  '<': _ComparisonOperator(_isLess, ordered: true),
+  '<=': _ComparisonOperator(_isLessOrEqual, ordered: true),
+  '>': _ComparisonOperator(_isGreater, ordered: true),
+  '>=': _ComparisonOperator(_isGreaterOrEqual, ordered: true),
 };
 
 bool _isEqual(int comparison) => comparison == 0;
@@ -58,17 +67,20 @@ bool _isGreater(int comparison) => comparison > 0;
 bool _isGreaterOrEqual(int comparison) => comparison >= 0;
 
 class _Comparison extends RowPredicate {
-  const _Comparison(this.column, this.verdict, this.literal);
+  const _Comparison(this.column, this.operator, this.literal);
 
   final String column;
-  final _Verdict verdict;
+  final _ComparisonOperator operator;
   final Object literal;
 
   @override
   bool matches(Map<String, dynamic> rowJson) {
     final value = _columnValue(rowJson);
     if (value == null) return false;
-    return verdict(_compare(value, literal));
+    if (value is bool && literal is bool && operator.ordered) {
+      throw UnsupportedPredicate('booleans have no order');
+    }
+    return operator.verdict(_compare(value, literal));
   }
 
   Object? _columnValue(Map<String, dynamic> rowJson) {
@@ -84,11 +96,12 @@ String _foldedName(String name) => name.replaceAll('_', '').toLowerCase();
 
 int _compare(Object value, Object literal) {
   if (value is num && literal is num) return value.compareTo(literal);
+  if (value is String && literal is String) return value.compareTo(literal);
   if (value is bool && literal is bool) return value == literal ? 0 : 1;
-  return value.toString().compareTo(literal.toString());
+  throw UnsupportedPredicate('a $value cannot be compared with $literal');
 }
 
-enum _TokenKind { word, text, number, operator, open, close }
+enum _TokenKind { word, text, hex, number, operator, open, close }
 
 class _Token {
   const _Token(this.kind, this.text);
@@ -98,7 +111,7 @@ class _Token {
 }
 
 final RegExp _tokenPattern = RegExp(
-  r"\s*(?:(?<text>'(?:[^']|'')*')|(?<number>-?\d+(?:\.\d+)?)"
+  r"\s*(?:(?<text>'(?:[^']|'')*')|(?<hex>0[xX][0-9a-fA-F]+)|(?<number>-?\d+(?:\.\d+)?)"
   r'|(?<operator><=|>=|<>|!=|=|<|>)|(?<open>\()|(?<close>\))'
   r'|(?<word>"[^"]+"|[A-Za-z_][A-Za-z0-9_.]*))',
 );
@@ -164,8 +177,11 @@ class _PredicateParser {
       return inner;
     }
     final column = _columnName(_take(_TokenKind.word).text);
-    final verdict = _verdicts[_take(_TokenKind.operator).text]!;
-    return _Comparison(column, verdict, _parseLiteral());
+    final symbol = _take(_TokenKind.operator).text;
+    final operator = _operators[symbol];
+    if (operator == null)
+      throw UnsupportedPredicate('unknown operator "$symbol"');
+    return _Comparison(column, operator, _parseLiteral());
   }
 
   Object _parseLiteral() {
@@ -173,16 +189,28 @@ class _PredicateParser {
     return switch (token.kind) {
       _TokenKind.text =>
         token.text.substring(1, token.text.length - 1).replaceAll("''", "'"),
-      _TokenKind.number => num.parse(token.text),
+      _TokenKind.number => _numberLiteral(token.text),
       _TokenKind.word => _wordLiteral(token.text),
+      _TokenKind.hex => throw UnsupportedPredicate(
+        'hex literals are not compared',
+      ),
       _ => throw UnsupportedPredicate('"${token.text}" is not a literal'),
     };
+  }
+
+  num _numberLiteral(String text) {
+    if (text.contains('.')) return num.parse(text);
+    final value = BigInt.parse(text);
+    if (value >= _int64Limit || value < -_int64Limit) {
+      throw UnsupportedPredicate('$text is outside the 64-bit range');
+    }
+    return value.toInt();
   }
 
   Object _wordLiteral(String word) => switch (word.toLowerCase()) {
     'true' => true,
     'false' => false,
-    _ => word,
+    _ => throw UnsupportedPredicate('"$word" is not a literal'),
   };
 
   String _columnName(String word) {
