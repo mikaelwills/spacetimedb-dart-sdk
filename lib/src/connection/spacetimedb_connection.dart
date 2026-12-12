@@ -262,13 +262,10 @@ class SpacetimeDbConnection {
   Future<void> disconnect() async {
     _connectAttempt++;
     _cancelReconnectTimer();
-    if (_state is Disconnected) {
-      return;
-    }
     _shouldReconnect = false;
     _firstFrameTimer?.cancel();
     _keepAlive?.stop();
-    _updateState(const Disconnected());
+    if (_state is! Disconnected) _updateState(const Disconnected());
     final channel = _channel;
     _channel = null;
     _negotiatedProtocol = NegotiatedWsProtocol.v2;
@@ -653,13 +650,10 @@ class SpacetimeDbConnection {
     _channel = null;
     _dropHeldOutbound();
     unawaited(_closeChannel(channel));
+    _cancelReconnectTimer();
     if (!config.autoReconnect) {
-      _updateState(
-        Reconnecting(
-          attempt: _reconnectAttempts,
-          nextDelay: _getReconnectDelay(_reconnectAttempts),
-        ),
-      );
+      _shouldReconnect = false;
+      _updateState(const Disconnected());
     } else if (_shouldReconnect) {
       _attemptReconnect();
     } else {

@@ -81,6 +81,10 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
 
     expect(sockets.single.closeCalls, 1);
-    expect(connection.state, isA<Reconnecting>());
+    expect(connection.state, isA<Disconnected>());
+
+    await connection.retryConnection();
+    expect(connection.state, isA<Connected>());
+    expect(sockets, hasLength(2));
   });
 }
