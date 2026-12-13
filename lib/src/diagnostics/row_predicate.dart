@@ -179,8 +179,9 @@ class _PredicateParser {
     final column = _columnName(_take(_TokenKind.word).text);
     final symbol = _take(_TokenKind.operator).text;
     final operator = _operators[symbol];
-    if (operator == null)
+    if (operator == null) {
       throw UnsupportedPredicate('unknown operator "$symbol"');
+    }
     return _Comparison(column, operator, _parseLiteral());
   }
 
