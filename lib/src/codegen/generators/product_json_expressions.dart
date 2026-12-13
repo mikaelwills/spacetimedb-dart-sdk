@@ -27,7 +27,7 @@ class ProductJsonExpressions {
       0,
     ),
     ArrayType() => fieldName,
-    OptionType(element: final inner) => _optionToJsonValue(fieldName, inner),
+    OptionType() => toJsonElement(fieldName, type, 0),
     _ => fieldName,
   };
 
@@ -74,7 +74,7 @@ class ProductJsonExpressions {
           kind: PrimitiveKind.u64 || PrimitiveKind.i64,
         ) => '$expr.toInt()',
         OptionType(element: final inner) when _converts(inner) =>
-          '$expr == null ? null : ${toJsonElement(expr, inner, depth)}',
+          _presentToJson(expr, inner, depth),
         ArrayType(element: final inner) when _converts(inner) => _arrayToJson(
           expr,
           inner,
@@ -107,19 +107,15 @@ class ProductJsonExpressions {
         _ => '$expr as ${_dartTypeOf(type)}',
       };
 
-  String _optionToJsonValue(String fieldName, AlgebraicType inner) =>
-      switch (inner) {
-        IdentityType() => '$fieldName?.toJson()',
-        ConnectionIdType() => '$fieldName?.toJson()',
-        UuidType() => '$fieldName?.toJson()',
-        TimestampType() => '$fieldName?.toInt()',
-        PrimitiveType(kind: PrimitiveKind.u64 || PrimitiveKind.i64) =>
-          '$fieldName?.toInt()',
-        RefType() => '$fieldName?.toJson()',
-        _ when _converts(inner) =>
-          '$fieldName == null ? null : ${toJsonElement(fieldName, inner, 0)}',
-        _ => fieldName,
-      };
+  static const _absentArm = 'null => null';
+  static const _presentBinding = 'final';
+
+  String _presentToJson(String expr, AlgebraicType inner, int depth) {
+    final present = 'present$depth';
+    final converted = toJsonElement(present, inner, depth);
+    final presentArm = '$_presentBinding $present => $converted';
+    return 'switch ($expr) { $_absentArm, $presentArm }';
+  }
 
   String _arrayToJson(String expr, AlgebraicType inner, int depth) {
     final item = _itemName(depth);

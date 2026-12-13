@@ -36,7 +36,11 @@ DatabaseSchema _holderOfListsSchema() {
       ],
     },
     'tables': [
-      {'name': 'holder', 'product_type_ref': 1, 'primary_key': [0]},
+      {
+        'name': 'holder',
+        'product_type_ref': 1,
+        'primary_key': [0],
+      },
     ],
     'reducers': [],
     'types': [_typeDef('Item', 0), _typeDef('Holder', 1)],

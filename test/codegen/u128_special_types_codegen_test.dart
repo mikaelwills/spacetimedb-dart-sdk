@@ -41,6 +41,11 @@ Map<String, dynamic> _optionOf(Map<String, dynamic> inner) => {
   },
 };
 
+const _ownerToJson =
+    'switch (owner) { null => null, final present0 => present0.toJson() }';
+
+Map<String, dynamic> _arrayOf(Map<String, dynamic> inner) => {'Array': inner};
+
 Map<String, dynamic> _column(String name, Map<String, dynamic> type) => {
   'name': {'some': name},
   'algebraic_type': type,
@@ -132,7 +137,7 @@ void main() {
       );
 
       expect(source, contains('ConnectionId? owner'));
-      expect(source, contains('owner?.toJson()'));
+      expect(source, contains(_ownerToJson));
       expect(
         source,
         contains(
@@ -142,6 +147,26 @@ void main() {
       );
       expect(source, isNot(contains('encoder.write(')));
       expect(source, isNot(contains('decoder.read()')));
+    });
+
+    test('a nullable list column binds the list before mapping it, since a field never promotes', () {
+      final source = _generatePresence(
+        _presenceSchema(
+          pkType: _connectionIdType(),
+          extraColumns: [
+            _column('owners', _optionOf(_arrayOf(_connectionIdType()))),
+          ],
+        ),
+      );
+
+      expect(
+        source,
+        contains(
+          'switch (owners) { null => null, final present0 => '
+          'present0.map((e) => e.toJson()).toList() }',
+        ),
+      );
+      expect(source, isNot(contains('owners == null ? null : owners.map')));
     });
 
     test('the generated primary key getter is typed ConnectionId', () {
@@ -188,7 +213,7 @@ void main() {
       );
 
       expect(source, contains('Uuid? owner'));
-      expect(source, contains('owner?.toJson()'));
+      expect(source, contains(_ownerToJson));
       expect(
         source,
         contains(
