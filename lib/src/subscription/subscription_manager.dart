@@ -29,6 +29,7 @@ import '../offline/sync_state.dart';
 import '../offline/pending_mutation.dart';
 import '../offline/optimistic_state_manager.dart';
 import '../offline/mutation_syncer.dart';
+import 'failed_query_sets.dart';
 
 typedef _DecodedFrame = ({List<Object> messages, Object? error});
 
@@ -65,6 +66,7 @@ class SubscriptionManager {
   /// re-subscribe on reconnect and route `SubscribeApplied`/`UnsubscribeApplied`.
   final Map<int, List<String>> _subscriptionsByQuerySetId = {};
   final Map<int, List<String>> _everSubscribedQueriesByQuerySetId = {};
+  final _failedQuerySets = FailedQuerySets();
   int _nextQuerySetId = 1;
 
   final _subscribeWaiters = <int, Completer<void>>{};
@@ -182,6 +184,9 @@ class SubscriptionManager {
   /// when the resubscribe completes. Consumers should treat "connected but not
   /// ready" as still-connecting.
   ValueListenable<bool> get subscriptionsReady => _subscriptionsReady;
+
+  bool isQuerySetFailed(int querySetId) =>
+      _failedQuerySets.contains(querySetId);
 
   @visibleForTesting
   Map<int, List<String>> get subscriptionsByQuerySetId =>
@@ -315,6 +320,7 @@ class SubscriptionManager {
         _subscriptionsByQuerySetId.containsKey(querySetId) ||
         _forgottenOnCurrentSocket.remove(querySetId);
     if (heldByServer) _connection.send(message.encode());
+    _failedQuerySets.clear(querySetId);
     final queries =
         _subscriptionsByQuerySetId.remove(querySetId) ??
         _everSubscribedQueriesByQuerySetId[querySetId];
@@ -332,6 +338,7 @@ class SubscriptionManager {
   }
 
   bool forgetQuerySet(int querySetId) {
+    _failedQuerySets.clear(querySetId);
     final queries = _subscriptionsByQuerySetId.remove(querySetId);
     if (queries == null) return false;
     if (_connection.isConnected) _forgottenOnCurrentSocket.add(querySetId);
@@ -916,7 +923,7 @@ class SubscriptionManager {
     final tableNameMatch = _badTableErrorRegex.firstMatch(error);
     if (tableNameMatch == null) {
       SdkLogger.e('Subscription error: $error');
-      _completeSubscribeWaiter(querySetId);
+      _failQuerySet(querySetId);
       return;
     }
 
@@ -926,7 +933,7 @@ class SubscriptionManager {
       SdkLogger.e(
         'Subscription error for unknown querySetId $querySetId: $error',
       );
-      _completeSubscribeWaiter(querySetId);
+      _failQuerySet(querySetId);
       return;
     }
 
@@ -940,7 +947,7 @@ class SubscriptionManager {
 
     if (badQuery.isEmpty) {
       SdkLogger.e('Subscription error for unknown table "$badTable": $error');
-      _completeSubscribeWaiter(querySetId);
+      _failQuerySet(querySetId);
       return;
     }
 
@@ -957,7 +964,7 @@ class SubscriptionManager {
     if (queries.isEmpty) {
       _subscriptionsByQuerySetId.remove(querySetId);
       _dropQuerySetEverywhere(querySetId);
-      _completeSubscribeWaiter(querySetId);
+      _failQuerySet(querySetId);
     } else {
       final resubscribe = SubscribeMessage(
         List.of(queries),
@@ -965,6 +972,11 @@ class SubscriptionManager {
       );
       _connection.send(resubscribe.encode());
     }
+  }
+
+  void _failQuerySet(int querySetId) {
+    _failedQuerySets.markFailed(querySetId);
+    _completeSubscribeWaiter(querySetId);
   }
 
   Future<void> _handleSubscribeApplied(SubscribeApplied message) async {
@@ -980,6 +992,7 @@ class SubscriptionManager {
     final querySetTables = _tablesToApply(serverRowsByTable, querySetId);
     _applyInitialRows(querySetTables, serverRowsByTable, querySetId, context);
     _appliedSetIds.add(querySetId);
+    _failedQuerySets.clear(querySetId);
 
     await _mutationSyncer?.persistTableSnapshots(onlyTables: querySetTables);
   }
