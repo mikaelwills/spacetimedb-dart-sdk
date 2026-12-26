@@ -16,6 +16,7 @@ import 'package:spacetimedb_sdk/src/offline/offline_storage.dart';
 import 'package:spacetimedb_sdk/src/offline/optimistic_state_manager.dart';
 import 'package:spacetimedb_sdk/src/offline/pending_mutation.dart';
 import 'package:spacetimedb_sdk/src/offline/sync_state.dart';
+import 'package:spacetimedb_sdk/src/subscription/query_set_tags.dart';
 import 'package:spacetimedb_sdk/src/utils/sdk_logger.dart';
 
 typedef SendReducer = Future<TransactionResult> Function(
@@ -32,7 +33,7 @@ class MutationSyncer implements MutationHandler {
   final SendReducer _send;
   final OfflineQueuePolicy _policy;
 
-  Set<int> Function(int querySetId, String tableName)? querySetTagResolver;
+  QuerySetTags? Function(int querySetId, String tableName)? querySetTagResolver;
 
   bool _isSyncing = false;
   bool _syncLoopActive = false;
@@ -392,6 +393,7 @@ class MutationSyncer implements MutationHandler {
         if (_cache.isEventTable(tableName)) continue;
         final table = _cache.getTableByName(tableName);
         if (table != null && table.decoder.supportsJsonSerialization) {
+          final stopwatch = Stopwatch()..start();
           final retained = _releaseOwnedRetainedInserts(tableName, table);
           final rows = table.toSerializable(
             excludeRows: [
@@ -401,15 +403,28 @@ class MutationSyncer implements MutationHandler {
             excludeRequestIds: _optimisticState
                 .optimisticNoPkInsertRequestIdsForTable(tableName),
           );
+          final rowsMs = stopwatch.elapsedMilliseconds;
           await _storage.saveTableSnapshot(tableName, rows);
+          final diskMs = stopwatch.elapsedMilliseconds - rowsMs;
           final resolver = querySetTagResolver;
+          var tagCount = 0;
+          var tagsMs = 0;
           if (resolver != null && table.hasPrimaryKey) {
+            final tagRows = table.tagsToSerializable(resolver);
+            tagsMs = stopwatch.elapsedMilliseconds - rowsMs - diskMs;
+            tagCount = tagRows.length;
+            final tagStart = stopwatch.elapsedMilliseconds;
             await _storage.saveTableSnapshot(
               tagSnapshotName(tableName),
-              table.tagsToSerializable(resolver),
+              tagRows,
             );
+            tagsMs += stopwatch.elapsedMilliseconds - tagStart;
           }
-          await _storage.setLastSyncTime(tableName, DateTime.now());
+          SdkLogger.i(
+            'Snapshot "$tableName": ${rows.length} rows in ${rowsMs}ms, '
+            '$tagCount tag rows in ${tagsMs}ms, disk ${diskMs}ms, '
+            'total ${stopwatch.elapsedMilliseconds}ms',
+          );
         }
       }
     } catch (e) {

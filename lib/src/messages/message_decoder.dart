@@ -4,6 +4,7 @@ import 'package:meta/meta.dart';
 
 import '../codec/bsatn_decoder.dart';
 import '../exceptions.dart';
+import '../utils/sdk_logger.dart';
 import 'decompress.dart';
 import 'server_messages.dart';
 import 'subscribe_batch.dart';
@@ -48,6 +49,7 @@ class MessageDecoder {
   @internal
   static Future<List<Object>> decodeAllInternal(Uint8List bytes) async {
     final cursor = await _messageCursor(bytes);
+    final stopwatch = Stopwatch()..start();
     final results = <Object>[];
     while (cursor.remaining > 0) {
       final tag = cursor.readU8();
@@ -57,6 +59,10 @@ class MessageDecoder {
             : _decodeServerMessageWithTag(tag, cursor),
       );
     }
+    SdkLogger.d(
+      'Decoded ${results.length} message(s) from ${bytes.length} bytes '
+      'in ${stopwatch.elapsedMicroseconds / 1000} ms',
+    );
     return results;
   }
 
@@ -65,11 +71,17 @@ class MessageDecoder {
     final compressionTag = CompressionTag.fromValue(outer.readU8());
     final payload = outer.readBytes(outer.remaining);
 
+    final stopwatch = Stopwatch()..start();
     final messageBytes = switch (compressionTag) {
       .none => payload,
       .brotli => await decompressBrotli(payload),
       .gzip => await decompressGzip(payload),
     };
+    SdkLogger.d(
+      'Decompressed ${compressionTag.name} ${payload.length} -> '
+      '${messageBytes.length} bytes in '
+      '${stopwatch.elapsedMicroseconds / 1000} ms',
+    );
 
     if (messageBytes.isEmpty) {
       throw SpacetimeDbProtocolException(

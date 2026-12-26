@@ -389,6 +389,7 @@ void main() {
         await setupWithStorage();
 
         try {
+          await subManager.flushOfflineSnapshots().timeout(_timeout);
           final snapshot = await storage
               .loadTableSnapshot('note')
               .timeout(_timeout);

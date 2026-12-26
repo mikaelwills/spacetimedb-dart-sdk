@@ -225,7 +225,7 @@ void main() {
       expect(f.connection.closeForReconnectReasons, isEmpty);
     });
 
-    test('finalizes once, only after every set has persisted', () async {
+    test('finalizes once, without waiting for the disk write', () async {
       final storage = _GatedStorage();
       final f = _Fixture(storage: storage);
       addTearDown(f.dispose);
@@ -238,8 +238,8 @@ void main() {
       f.reply(batch.requestId, [1, 2, 3]);
       await pumpEventQueue();
 
-      expect(f.deletes, isEmpty, reason: 'finalize waits for persist');
-      expect(f.manager.subscriptionsReady.value, isFalse);
+      expect(f.manager.subscriptionsReady.value, isTrue);
+      expect(f.deletes, isNotEmpty);
 
       gate.complete();
       await pumpEventQueue();

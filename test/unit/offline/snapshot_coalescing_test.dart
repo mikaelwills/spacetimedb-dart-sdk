@@ -425,4 +425,30 @@ void main() {
     expect(manager.retainedUnownedInsertCountFor('folder'), 0);
     expect(storage.savesOf('folder'), 0);
   });
+
+  test('a set subscribed and closed as soon as its rows are in writes the '
+      'table once', () async {
+    final retaining = SubscriptionManager(
+      connection,
+      offlineStorage: storage,
+      retainRowsOnUnsubscribe: true,
+    );
+    addTearDown(retaining.dispose);
+    retaining.cache.registerDecoder<Folder>('folder', FolderDecoder());
+    connection.mockState = const Connected();
+
+    final applied = retaining.subscribe([_query]);
+    connection.simulateIncoming(_subscribeApplied(querySetId: 1));
+    await applied.timeout(_timeout);
+    connection.simulateIncoming(
+      _transactionUpdate(querySetId: 1, inserts: [_folder(1)]),
+    );
+    await pumpEventQueue();
+    retaining.unsubscribe(1);
+    await pumpEventQueue();
+
+    await retaining.flushOfflineSnapshots();
+
+    expect(storage.savesOf('folder'), 1);
+  });
 }

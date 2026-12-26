@@ -35,6 +35,7 @@ test_writing_protocol
 
 # Rust build artifacts
 spacetime_test_module/target/
+/target/
 
 # Generated code (users generate their own)
 lib/generated/

@@ -5,6 +5,7 @@ import 'package:spacetimedb_sdk/src/cache/row_decoder.dart';
 import 'package:spacetimedb_sdk/src/cache/row_owners.dart';
 import 'package:spacetimedb_sdk/src/codec/bsatn_decoder.dart';
 import 'package:spacetimedb_sdk/src/messages/shared_types.dart';
+import 'package:spacetimedb_sdk/src/subscription/query_set_tags.dart';
 import 'package:spacetimedb_sdk/src/events/event_context.dart';
 import 'package:spacetimedb_sdk/src/events/table_event.dart';
 import 'package:spacetimedb_sdk/src/events/transaction_batch.dart';
@@ -417,16 +418,28 @@ class TableCache<T> {
   void dropQuerySet(
     int querySetId, {
     Set<dynamic>? protectedKeys,
-    Set<int>? retainTags,
+    QuerySetTags Function()? retainTags,
     EventContext? deleteContext,
   }) {
     final toEvict = <dynamic>[];
-    void evictOrRetain(dynamic pk) {
+    QuerySetTags? tags;
+    void retain(dynamic pk) {
+      tags ??= retainTags!();
+      final row = _rowsByPrimaryKey[pk];
+      final rowJson = row == null || !decoder.supportsJsonSerialization
+          ? null
+          : decoder.toJson(row);
+      _retainedTags
+          .putIfAbsent(pk, () => <int>{})
+          .addAll(tags!.tagsForRow(rowJson));
+    }
+
+    void evictOrRetain(dynamic pk, {required bool protected}) {
       if (retainTags != null) {
-        _retainedTags.putIfAbsent(pk, () => <int>{}).addAll(retainTags);
+        retain(pk);
         return;
       }
-      toEvict.add(pk);
+      if (!protected) toEvict.add(pk);
     }
 
     for (final entry in _rowOwners.entries.toList()) {
@@ -436,38 +449,10 @@ class TableCache<T> {
       owners.remove(querySetId);
       if (owners.isEmpty) {
         _rowOwners.remove(pk);
-        if (protectedKeys == null || !protectedKeys.contains(pk)) {
-          evictOrRetain(pk);
-        }
-      }
-    }
-    for (final entry in _previousOwners.entries.toList()) {
-      final pk = entry.key;
-      final owners = entry.value;
-      if (!owners.contains(querySetId)) continue;
-      owners.remove(querySetId);
-      if (owners.isEmpty) {
-        _previousOwners.remove(pk);
-        if (!_rowOwners.containsKey(pk) &&
-            (protectedKeys == null || !protectedKeys.contains(pk))) {
-          evictOrRetain(pk);
-        }
-      }
-    }
-    _unsubscribeEvictionCount += toEvict.length;
-    _evictEmittingDeletes(toEvict, deleteContext);
-  }
-
-  @internal
-  void convertQuerySetToRetainTags(int querySetId, Set<int> retainTags) {
-    for (final entry in _rowOwners.entries.toList()) {
-      final pk = entry.key;
-      final owners = entry.value;
-      if (!owners.contains(querySetId)) continue;
-      owners.remove(querySetId);
-      if (owners.isEmpty) {
-        _rowOwners.remove(pk);
-        _retainedTags.putIfAbsent(pk, () => <int>{}).addAll(retainTags);
+        evictOrRetain(
+          pk,
+          protected: protectedKeys != null && protectedKeys.contains(pk),
+        );
       }
     }
     for (final entry in _previousOwners.entries.toList()) {
@@ -478,10 +463,15 @@ class TableCache<T> {
       if (owners.isEmpty) {
         _previousOwners.remove(pk);
         if (!_rowOwners.containsKey(pk)) {
-          _retainedTags.putIfAbsent(pk, () => <int>{}).addAll(retainTags);
+          evictOrRetain(
+            pk,
+            protected: protectedKeys != null && protectedKeys.contains(pk),
+          );
         }
       }
     }
+    _unsubscribeEvictionCount += toEvict.length;
+    _evictEmittingDeletes(toEvict, deleteContext);
   }
 
   @internal
@@ -714,28 +704,41 @@ class TableCache<T> {
 
   @internal
   List<Map<String, dynamic>> tagsToSerializable(
-    Set<int> Function(int querySetId, String tableName) resolveQueryTags,
+    QuerySetTags? Function(int querySetId, String tableName) resolveQueryTags,
   ) {
-    final effective = <dynamic, Set<int>>{
-      for (final entry in _retainedTags.entries) entry.key: {...entry.value},
+    final resolved = <int, QuerySetTags?>{};
+    QuerySetTags? tagsOf(int querySetId) => resolved.putIfAbsent(
+      querySetId,
+      () => resolveQueryTags(querySetId, tableName),
+    );
+
+    final out = <Map<String, dynamic>>[];
+    final pks = <dynamic>{
+      ..._retainedTags.keys,
+      ..._rowOwners.keys,
+      ..._previousOwners.keys,
     };
-    void fold(Map<dynamic, RowOwners> owners) {
-      for (final entry in owners.entries) {
-        for (final querySetId in entry.value.ids) {
-          final tags = resolveQueryTags(querySetId, tableName);
-          if (tags.isEmpty) continue;
-          effective.putIfAbsent(entry.key, () => <int>{}).addAll(tags);
+    for (final pk in pks) {
+      final row = _rowsByPrimaryKey[pk];
+      if (row == null) continue;
+      final tags = <int>{...?_retainedTags[pk]};
+      Map<String, dynamic>? rowJson;
+      void fold(RowOwners? owners) {
+        if (owners == null) return;
+        for (final querySetId in owners.ids) {
+          final setTags = tagsOf(querySetId);
+          if (setTags == null) continue;
+          rowJson ??= decoder.toJson(row);
+          tags.addAll(setTags.tagsForRow(rowJson));
         }
       }
-    }
 
-    fold(_rowOwners);
-    fold(_previousOwners);
-    return [
-      for (final entry in effective.entries)
-        if (_rowsByPrimaryKey.containsKey(entry.key))
-          {'pk': entry.key.toString(), 'qtags': entry.value.toList()},
-    ];
+      fold(_rowOwners[pk]);
+      fold(_previousOwners[pk]);
+      if (tags.isEmpty) continue;
+      out.add({'pk': pk.toString(), 'qtags': tags.toList()});
+    }
+    return out;
   }
 
   @internal

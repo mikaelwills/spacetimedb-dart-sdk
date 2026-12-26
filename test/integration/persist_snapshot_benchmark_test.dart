@@ -210,7 +210,11 @@ void main() {
 
         await subManager.flushOfflineSnapshots();
         expect(storage.saveTableSnapshotCalls, greaterThan(0));
-        expect(storage.setLastSyncTimeCalls, greaterThan(0));
+        expect(
+          storage.setLastSyncTimeCalls,
+          0,
+          reason: 'table writes do not stamp sync_times.json',
+        );
       } finally {
         await cleanup();
       }

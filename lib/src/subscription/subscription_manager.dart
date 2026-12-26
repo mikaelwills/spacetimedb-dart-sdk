@@ -30,6 +30,7 @@ import '../offline/pending_mutation.dart';
 import '../offline/optimistic_state_manager.dart';
 import '../offline/mutation_syncer.dart';
 import 'failed_query_sets.dart';
+import 'query_set_tags.dart';
 
 typedef _DecodedFrame = ({List<Object> messages, Object? error});
 
@@ -331,9 +332,7 @@ class SubscriptionManager {
       serverSendsDroppedRows: sendDroppedRows && heldByServer,
     );
     if (retainQueries != null) {
-      _mutationSyncer?.persistTableSnapshots(
-        onlyTables: _tablesFromQueries(retainQueries),
-      );
+      _mutationSyncer?.markSnapshotsDirty(_tablesFromQueries(retainQueries));
     }
   }
 
@@ -345,14 +344,12 @@ class SubscriptionManager {
     if (!_retainRowsOnUnsubscribe) return true;
     for (final table in cache.allTables) {
       if (!table.hasPrimaryKey) continue;
-      table.convertQuerySetToRetainTags(
+      table.dropQuerySet(
         querySetId,
-        _tagsForQueriesOnTable(queries, table.tableName),
+        retainTags: () => QuerySetTags.forTable(queries, table.tableName),
       );
     }
-    _mutationSyncer?.persistTableSnapshots(
-      onlyTables: _tablesFromQueries(queries),
-    );
+    _mutationSyncer?.markSnapshotsDirty(_tablesFromQueries(queries));
     return true;
   }
 
@@ -429,30 +426,16 @@ class SubscriptionManager {
             _subscribeWaiters[id]!.isCompleted,
       );
 
-  Set<int> _tagsForQuerySetTable(int querySetId, String tableName) {
+  QuerySetTags? _tagsForQuerySetTable(int querySetId, String tableName) {
     final queries = _subscriptionsByQuerySetId[querySetId];
-    if (queries == null) return const {};
-    return _tagsForQueriesOnTable(queries, tableName);
+    if (queries == null) return null;
+    return QuerySetTags.forTable(queries, tableName);
   }
 
   RowClaim? _rowClaimFor(int querySetId, String tableName) {
     final queries = _subscriptionsByQuerySetId[querySetId];
     if (queries == null) return null;
     return tryBuildRowClaim(queries, tableName);
-  }
-
-  Set<int> _tagsForQueriesOnTable(List<String> queries, String tableName) {
-    final onTable = [
-      for (final query in queries)
-        if (_tableRefRegex
-            .allMatches(query)
-            .any((match) => match.group(1) == tableName))
-          query,
-    ];
-    return {
-      for (final query in onTable.isEmpty ? queries : onTable)
-        computeQuerySetHash([query]),
-    };
   }
 
   void _completeSubscribeWaiter(int querySetId) {
@@ -994,7 +977,7 @@ class SubscriptionManager {
     _appliedSetIds.add(querySetId);
     _failedQuerySets.clear(querySetId);
 
-    await _mutationSyncer?.persistTableSnapshots(onlyTables: querySetTables);
+    _mutationSyncer?.markSnapshotsDirty(querySetTables);
   }
 
   Map<String, BsatnRowList> _groupRowsByTable(QueryRows rows) {
@@ -1037,7 +1020,7 @@ class SubscriptionManager {
           querySetId: querySetId,
           protectedKeys: protectedKeys,
           reconnectInFlight: _reconnectInFlight,
-          retainTags: _tagsForQuerySetTable(querySetId, tableName),
+          retainTags: _tagsForQuerySetTable(querySetId, tableName)?.allTags,
           claimsRow: _rowClaimFor(querySetId, tableName),
         );
       } else {
@@ -1118,7 +1101,7 @@ class SubscriptionManager {
         ),
         retainTags: retainQueries == null
             ? null
-            : _tagsForQueriesOnTable(retainQueries, table.tableName),
+            : () => QuerySetTags.forTable(retainQueries, table.tableName),
         deleteContext: deleteContext,
       );
     }
@@ -1135,11 +1118,6 @@ class SubscriptionManager {
 
   static final _fromRegex = RegExp(
     r'FROM\s+[`"]?(\w+)[`"]?',
-    caseSensitive: false,
-  );
-
-  static final _tableRefRegex = RegExp(
-    r'(?:FROM|JOIN)\s+[`"]?(\w+)[`"]?',
     caseSensitive: false,
   );
 
@@ -1170,9 +1148,7 @@ class SubscriptionManager {
       serverSendsDroppedRows: message.rows != null,
     );
     if (retainQueries != null) {
-      _mutationSyncer?.persistTableSnapshots(
-        onlyTables: _tablesFromQueries(retainQueries),
-      );
+      _mutationSyncer?.markSnapshotsDirty(_tablesFromQueries(retainQueries));
     }
 
     final rows = message.rows;
