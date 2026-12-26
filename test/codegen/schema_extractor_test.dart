@@ -247,7 +247,9 @@ WARNING: at start
       );
 
       // Find the built WASM
-      final wasmPath = '$testProjectPath/target/wasm32-unknown-unknown/release';
+      final targetPath =
+          Platform.environment['CARGO_TARGET_DIR'] ?? '$testProjectPath/target';
+      final wasmPath = '$targetPath/wasm32-unknown-unknown/release';
       final wasmFiles = Directory(wasmPath)
           .listSync()
           .where((f) => f.path.endsWith('.wasm'))

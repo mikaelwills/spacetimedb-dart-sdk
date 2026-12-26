@@ -32,6 +32,7 @@ class _Proxy {
         InternetAddress.loopbackIPv4,
         ws.port,
       );
+      _ignoreFailedWrites([client, upstream]);
       upstream.listen(
         client.add,
         onError: (_) {},
@@ -44,6 +45,12 @@ class _Proxy {
       );
     });
     return proxy;
+  }
+
+  static void _ignoreFailedWrites(List<Socket> sockets) {
+    for (final socket in sockets) {
+      socket.done.ignore();
+    }
   }
 
   Future<void> stop() async {

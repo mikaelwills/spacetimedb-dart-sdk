@@ -45,7 +45,7 @@ Future<void> setupTestEnvironment() async {
 
   try {
     try {
-      final result = await _run('spacetime', ['version', 'list']);
+      final result = await _run('spacetime', ['--version']);
       if (result.exitCode != 0) throw Exception('CLI check failed');
     } catch (e) {
       throw Exception(
