@@ -68,7 +68,11 @@ class MockOfflineConnection implements SpacetimeDbConnection {
   @override
   void clearToken() {}
   @override
-  String get host => 'mock://localhost';
+  @override
+  String host = 'mock://localhost';
+
+  @override
+  void updateHost(String newHost) => host = newHost;
   @override
   String get database => 'mock_db';
   @override

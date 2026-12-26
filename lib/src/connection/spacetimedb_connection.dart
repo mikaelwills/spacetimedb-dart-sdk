@@ -149,7 +149,7 @@ String _newSessionId() {
 }
 
 class SpacetimeDbConnection {
-  final String host;
+  String host;
   final String database;
   final String? initialToken;
   final bool ssl;
@@ -246,6 +246,15 @@ class SpacetimeDbConnection {
   void clearToken() {
     _currentToken = null;
     SdkLogger.i('Authentication token cleared');
+  }
+
+  void updateHost(String newHost) {
+    if (_state is! Disconnected) {
+      throw StateError('updateHost needs a disconnected connection');
+    }
+    if (newHost == host) return;
+    host = newHost;
+    SdkLogger.i('Server address updated');
   }
 
   Future<void> connect() async {
