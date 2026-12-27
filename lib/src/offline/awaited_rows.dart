@@ -98,9 +98,7 @@ class AwaitedRows {
 
   dynamic _primaryKeyOf(TableCache<dynamic> table, Map<String, dynamic>? json) {
     if (json == null || !table.decoder.supportsJsonSerialization) return null;
-    final row = table.decoder.fromJson(json);
-    if (row == null) return null;
-    return table.decoder.getPrimaryKey(row);
+    return table.primaryKeyFromJson(json);
   }
 }
 

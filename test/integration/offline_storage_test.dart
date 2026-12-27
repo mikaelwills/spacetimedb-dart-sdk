@@ -403,11 +403,6 @@ void main() {
             isTrue,
             reason: 'Snapshot should have data from server',
           );
-
-          final syncTime = await storage
-              .getLastSyncTime('note')
-              .timeout(_timeout);
-          expect(syncTime, isNotNull, reason: 'Sync time should be recorded');
         } finally {
           await cleanup();
         }

@@ -25,6 +25,7 @@ class JsonFileStorage implements OfflineStorage {
   final List<PendingMutation> _queue = [];
   bool _queueLoaded = false;
   int _journalOpCount = 0;
+  bool _journalNeedsLeadingNewline = false;
 
   JsonFileStorage({required this.basePath})
     : _fileStore = AtomicFileStore(basePath);
@@ -80,7 +81,7 @@ class JsonFileStorage implements OfflineStorage {
             );
           }
           await _fileStore.cleanupBackup(file);
-          return data.cast<Map<String, dynamic>>();
+          return _onlyObjectRows(tableName, data);
         } catch (e) {
           SdkLogger.e('Failed to parse table snapshot for "$tableName": $e');
           final backupFile = File('${file.path}.bak');
@@ -96,7 +97,7 @@ class JsonFileStorage implements OfflineStorage {
               SdkLogger.i(
                 'Recovered table snapshot for "$tableName" from backup',
               );
-              return data.cast<Map<String, dynamic>>();
+              return _onlyObjectRows(tableName, data);
             } catch (backupError) {
               SdkLogger.e(
                 'Backup also corrupted for "$tableName": $backupError',
@@ -109,6 +110,20 @@ class JsonFileStorage implements OfflineStorage {
     });
   }
 
+  static List<Map<String, dynamic>> _onlyObjectRows(
+    String tableName,
+    List<dynamic> data,
+  ) {
+    final rows = data.whereType<Map<String, dynamic>>().toList();
+    final skipped = data.length - rows.length;
+    if (skipped > 0) {
+      SdkLogger.e(
+        'Skipped $skipped stored value(s) in "$tableName" that are not objects',
+      );
+    }
+    return rows;
+  }
+
   @override
   Future<void> enqueueMutation(PendingMutation mutation) async {
     await _tracked(() async {
@@ -119,7 +134,7 @@ class JsonFileStorage implements OfflineStorage {
           'op': 'enqueue',
           'mutation': mutation.toJson(),
         });
-        _queue.add(mutation);
+        _putMutation(mutation);
       });
     });
   }
@@ -181,6 +196,7 @@ class JsonFileStorage implements OfflineStorage {
             _queue.clear();
             _queueLoaded = true;
             _journalOpCount = 0;
+            _journalNeedsLeadingNewline = false;
             _locks.clearDynamicLocks();
           });
         });
@@ -209,6 +225,7 @@ class JsonFileStorage implements OfflineStorage {
         _queue.clear();
         _queueLoaded = true;
         _journalOpCount = 0;
+        _journalNeedsLeadingNewline = false;
         if (await _mutationsFile!.exists()) {
           await _mutationsFile!.delete();
         }
@@ -275,7 +292,11 @@ class JsonFileStorage implements OfflineStorage {
   }
 
   Future<void> _replayJournalUnsafe() async {
-    final lines = await _journalFile!.readAsLines();
+    final bytes = await _journalFile!.readAsBytes();
+    final lines = const LineSplitter().convert(
+      utf8.decode(bytes, allowMalformed: true),
+    );
+    _journalNeedsLeadingNewline = bytes.isNotEmpty && bytes.last != 0x0A;
     _queue.clear();
     var ops = 0;
     var skipped = 0;
@@ -292,7 +313,7 @@ class JsonFileStorage implements OfflineStorage {
           if (mutationJson is! Map<String, dynamic>) {
             throw const FormatException('enqueue entry missing mutation');
           }
-          _queue.add(PendingMutation.fromJson(mutationJson));
+          _putMutation(PendingMutation.fromJson(mutationJson));
         } else if (op == 'dequeue') {
           final requestId = decoded['requestId'] ?? '';
           _queue.removeWhere((m) => m.requestId == requestId);
@@ -311,17 +332,59 @@ class JsonFileStorage implements OfflineStorage {
         'Mutation journal recovery: $skipped unreadable line(s) skipped, '
         '${_queue.length} mutations recovered',
       );
-      await _compactUnsafe();
+      try {
+        await _compactUnsafe();
+      } catch (e) {
+        SdkLogger.e(
+          'Mutation journal could not be rewritten, keeping the file as it '
+          'is: $e',
+        );
+      }
+    }
+  }
+
+  void _putMutation(PendingMutation mutation) {
+    final index = _queue.indexWhere((m) => m.requestId == mutation.requestId);
+    if (index >= 0) {
+      _queue[index] = mutation;
+    } else {
+      _queue.add(mutation);
     }
   }
 
   Future<void> _appendJournalUnsafe(Map<String, dynamic> entry) async {
-    await _journalFile!.writeAsString(
-      '${jsonEncode(entry)}\n',
-      mode: FileMode.append,
-      flush: true,
-    );
+    final journal = _journalFile!;
+    final lead = _journalNeedsLeadingNewline ? '\n' : '';
+    final sizeBefore = await journal.exists() ? await journal.length() : 0;
+    try {
+      await journal.writeAsString(
+        '$lead${jsonEncode(entry)}\n',
+        mode: FileMode.append,
+        flush: true,
+      );
+      _journalNeedsLeadingNewline = false;
+    } catch (e) {
+      await _cutJournalBack(sizeBefore);
+      rethrow;
+    }
     _journalOpCount++;
+  }
+
+  Future<void> _cutJournalBack(int size) async {
+    try {
+      final handle = await _journalFile!.open(mode: FileMode.append);
+      try {
+        await handle.truncate(size);
+      } finally {
+        await handle.close();
+      }
+    } catch (e) {
+      SdkLogger.e(
+        'Failed write left a partial entry in the mutation journal and it '
+        'could not be cut back: $e',
+      );
+      _journalNeedsLeadingNewline = true;
+    }
   }
 
   Future<void> _maybeCompactUnsafe() async {
@@ -340,6 +403,7 @@ class JsonFileStorage implements OfflineStorage {
     await _fileStore.atomicWrite(_journalFile!, buffer.toString());
     await _fileStore.cleanupBackup(_journalFile!);
     _journalOpCount = _queue.length;
+    _journalNeedsLeadingNewline = false;
   }
 
   Future<List<PendingMutation>> _loadMutationsUnsafe() async {
@@ -385,7 +449,13 @@ class JsonFileStorage implements OfflineStorage {
   }
 
   Future<Map<String, String>> _loadSyncTimesUnsafe() async {
-    final content = await _fileStore.readWithFallback(_syncTimesFile!);
+    final String? content;
+    try {
+      content = await _fileStore.readWithFallback(_syncTimesFile!);
+    } catch (e) {
+      SdkLogger.e('Failed to read sync times: $e');
+      return {};
+    }
     if (content == null) return {};
 
     try {

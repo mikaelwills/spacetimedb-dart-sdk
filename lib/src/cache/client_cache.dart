@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart';
-
 import 'table_cache.dart';
 import 'row_decoder.dart';
 
@@ -107,28 +105,6 @@ class ClientCache {
   void clearAll() {
     for (final table in _tables.values) {
       table.clear();
-    }
-  }
-
-  @internal
-  Map<String, List<Map<String, dynamic>>> serializeAllTables() {
-    final result = <String, List<Map<String, dynamic>>>{};
-    for (final entry in _tables.entries) {
-      final table = entry.value;
-      if (table.decoder.supportsJsonSerialization) {
-        result[entry.key] = table.toSerializable();
-      }
-    }
-    return result;
-  }
-
-  @internal
-  void loadSerializedTables(Map<String, List<Map<String, dynamic>>> data) {
-    for (final entry in data.entries) {
-      final table = _tables[entry.key];
-      if (table != null && table.decoder.supportsJsonSerialization) {
-        table.loadFromSerializable(entry.value);
-      }
     }
   }
 }

@@ -75,7 +75,15 @@ class OptimisticStateManager {
 
   bool hasOptimisticChange(String requestId) => _entries.containsKey(requestId);
 
-  Set<String> get activeRequestIds => _entries.keys.toSet();
+  Map<String, dynamic>? committedRowJsonFor(
+    String tableName,
+    dynamic primaryKey,
+  ) {
+    final commit =
+        _committedStash[tableName]?[primaryKey] ??
+        _committedBase[tableName]?[primaryKey];
+    return commit?.rowJson;
+  }
 
   Set<dynamic> optimisticPrimaryKeysForTable(String tableName) {
     final keys = <dynamic>{};
@@ -87,20 +95,6 @@ class OptimisticStateManager {
       }
     }
     return keys;
-  }
-
-  List<Map<String, dynamic>> optimisticInsertRowsForTable(String tableName) {
-    final rows = <Map<String, dynamic>>[];
-    for (final entries in _entries.values) {
-      for (final entry in entries) {
-        if (entry.tableName == tableName &&
-            entry.type == OptimisticChangeType.insert &&
-            entry.newRowJson != null) {
-          rows.add(entry.newRowJson!);
-        }
-      }
-    }
-    return rows;
   }
 
   List<Map<String, dynamic>> optimisticPkInsertRowsForTable(String tableName) {
@@ -154,7 +148,7 @@ class OptimisticStateManager {
 
       switch (change.type) {
         case .insert:
-          final row = table.decoder.fromJson(change.newRowJson!);
+          final row = table.rowFromJson(change.newRowJson!);
           if (row != null) {
             final pk = table.decoder.getPrimaryKey(row);
             entries.add(
@@ -171,8 +165,8 @@ class OptimisticStateManager {
             );
           }
         case .update:
-          final oldRow = table.decoder.fromJson(change.oldRowJson!);
-          final newRow = table.decoder.fromJson(change.newRowJson!);
+          final oldRow = table.rowFromJson(change.oldRowJson!);
+          final newRow = table.rowFromJson(change.newRowJson!);
           if (oldRow != null && newRow != null) {
             final pk = table.decoder.getPrimaryKey(newRow);
             final oldPk = table.decoder.getPrimaryKey(oldRow);
@@ -196,7 +190,7 @@ class OptimisticStateManager {
             );
           }
         case .delete:
-          final row = table.decoder.fromJson(change.oldRowJson!);
+          final row = table.rowFromJson(change.oldRowJson!);
           if (row != null) {
             final pk = table.decoder.getPrimaryKey(row);
             final baseCommitted = _pkHasCommittedBase(change.tableName, pk);
@@ -412,7 +406,7 @@ class OptimisticStateManager {
       if (entry.primaryKey != null) table.deleteRow(entry.primaryKey);
       return;
     }
-    final row = table.decoder.fromJson(base.rowJson!);
+    final row = table.rowFromJson(base.rowJson!);
     if (row != null) {
       table.insertRow(row);
     }
@@ -433,7 +427,7 @@ class OptimisticStateManager {
       if (stashed.rowJson == null) {
         table.deleteRow(entry.primaryKey);
       } else {
-        final row = table.decoder.fromJson(stashed.rowJson!);
+        final row = table.rowFromJson(stashed.rowJson!);
         if (row != null) {
           table.insertRow(row);
         }
@@ -505,7 +499,7 @@ class OptimisticStateManager {
       case .insert:
       case .update:
         if (newest.newRowJson != null) {
-          final row = table.decoder.fromJson(newest.newRowJson!);
+          final row = table.rowFromJson(newest.newRowJson!);
           if (row != null) table.updateRow(row);
         }
       case .delete:

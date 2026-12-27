@@ -753,6 +753,12 @@ class SubscriptionManager {
         retainWhere: (owners) => !owners.any(liveSetIds.contains),
         carryWhere: (owners) => owners.any(_batchErroredSetIds.contains),
         context: context,
+        onProtectedKeyCommitted: (primaryKey, committedRowJson) =>
+            _optimisticState.stashCommittedState(
+              table.tableName,
+              primaryKey,
+              committedRowJson,
+            ),
       );
       totalEvicted += evicted;
       if (evicted > 0) {
@@ -1022,6 +1028,12 @@ class SubscriptionManager {
           reconnectInFlight: _reconnectInFlight,
           retainTags: _tagsForQuerySetTable(querySetId, tableName)?.allTags,
           claimsRow: _rowClaimFor(querySetId, tableName),
+          onProtectedKeyCommitted: (primaryKey, committedRowJson) =>
+              _optimisticState.stashCommittedState(
+                tableName,
+                primaryKey,
+                committedRowJson,
+              ),
         );
       } else {
         _optimisticState.clearNonOptimisticRows(tableName);
@@ -1128,6 +1140,37 @@ class SubscriptionManager {
     for (final query in queries)
       for (final match in _fromRegex.allMatches(query)) match.group(1)!,
   };
+
+  bool _answerHasRowsForTable(ReducerResultMessage message, String tableName) {
+    for (final querySet in message.querySets) {
+      for (final tableUpdate in querySet.tables) {
+        if (tableUpdate.tableName != tableName) continue;
+        for (final rows in tableUpdate.rows) {
+          if (rows is PersistentTableRows && rows.inserts.rowsData.isNotEmpty) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  Set<int> _closedSetTagsClaiming(String tableName, Object? row) {
+    final table = cache.getTableByName(tableName);
+    if (table == null || row == null) return const {};
+    final rowJson = table.decoder.toJson(row);
+    if (rowJson == null) return const {};
+    final tags = <int>{};
+    for (final entry in _everSubscribedQueriesByQuerySetId.entries) {
+      if (_subscriptionsByQuerySetId.containsKey(entry.key)) continue;
+      final claim = tryBuildRowClaim(entry.value, tableName);
+      if (claim == null || !claim(rowJson)) continue;
+      tags.addAll(
+        QuerySetTags.forTable(entry.value, tableName).tagsForRow(rowJson),
+      );
+    }
+    return tags;
+  }
 
   bool _isTableCoveredByLiveQuerySet(String tableName) {
     for (final querySetId in _subscriptionsByQuerySetId.keys) {
@@ -1419,6 +1462,20 @@ class SubscriptionManager {
     final confirmedEntries = _optimisticState.confirmOptimisticChange(
       effectiveRequestId,
     );
+    for (final entry in confirmedEntries) {
+      final pk = entry.primaryKey;
+      if (pk == null) continue;
+      if (!_optimisticState
+          .optimisticPrimaryKeysForTable(entry.tableName)
+          .contains(pk)) {
+        continue;
+      }
+      _optimisticState.stashCommittedState(
+        entry.tableName,
+        pk,
+        entry.type == OptimisticChangeType.delete ? null : entry.newRowJson,
+      );
+    }
 
     final touchedKeysByTable = _applyReducerTables(
       message,
@@ -1460,6 +1517,12 @@ class SubscriptionManager {
                 pk,
                 entry.newRowJson,
               );
+              final closedTags = _retainRowsOnUnsubscribe
+                  ? _closedSetTagsClaiming(tableName, table.getRow(pk))
+                  : const <int>{};
+              if (closedTags.isNotEmpty) {
+                table.retainRowWithTags(pk, closedTags);
+              }
             }
             break;
           }
@@ -1469,7 +1532,16 @@ class SubscriptionManager {
             break;
           }
           if (!touchedKeys.contains(pk) && table.ownedKeys(pk).isEmpty) {
-            table.deleteRow(pk);
+            final closedTags =
+                _retainRowsOnUnsubscribe &&
+                    !_answerHasRowsForTable(message, tableName)
+                ? _closedSetTagsClaiming(tableName, table.getRow(pk))
+                : const <int>{};
+            if (closedTags.isEmpty) {
+              table.deleteRow(pk);
+            } else {
+              table.retainRowWithTags(pk, closedTags);
+            }
           }
         case .delete:
         case .update:

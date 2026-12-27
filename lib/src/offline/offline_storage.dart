@@ -58,7 +58,14 @@ class InMemoryOfflineStorage implements OfflineStorage {
 
   @override
   Future<void> enqueueMutation(PendingMutation mutation) async {
-    _mutations.add(mutation);
+    final index = _mutations.indexWhere(
+      (m) => m.requestId == mutation.requestId,
+    );
+    if (index >= 0) {
+      _mutations[index] = mutation;
+    } else {
+      _mutations.add(mutation);
+    }
   }
 
   @override

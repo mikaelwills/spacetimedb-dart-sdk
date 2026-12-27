@@ -24,9 +24,13 @@ class AtomicFileStore {
   }
 
   Future<String?> readWithFallback(File file) async {
+    FileSystemException? unreadable;
     if (await file.exists()) {
       try {
         return await file.readAsString();
+      } on FileSystemException catch (e) {
+        SdkLogger.e('Failed to read ${file.path}: $e');
+        if (e.osError != null) unreadable = e;
       } catch (e) {
         SdkLogger.e('Failed to read ${file.path}: $e');
       }
@@ -42,6 +46,7 @@ class AtomicFileStore {
       }
     }
 
+    if (unreadable != null) throw unreadable;
     return null;
   }
 

@@ -10,6 +10,7 @@ class PendingMutation {
   final Uint8List encodedArgs;
   final DateTime createdAt;
   final List<OptimisticChange>? optimisticChanges;
+  final bool insertRejected;
 
   PendingMutation({
     required this.requestId,
@@ -17,6 +18,7 @@ class PendingMutation {
     required this.encodedArgs,
     required this.createdAt,
     this.optimisticChanges,
+    this.insertRejected = false,
   });
 
   PendingMutation copyWith({
@@ -25,6 +27,7 @@ class PendingMutation {
     Uint8List? encodedArgs,
     DateTime? createdAt,
     List<OptimisticChange>? optimisticChanges,
+    bool? insertRejected,
   }) {
     return PendingMutation(
       requestId: requestId ?? this.requestId,
@@ -32,6 +35,7 @@ class PendingMutation {
       encodedArgs: encodedArgs ?? this.encodedArgs,
       createdAt: createdAt ?? this.createdAt,
       optimisticChanges: optimisticChanges ?? this.optimisticChanges,
+      insertRejected: insertRejected ?? this.insertRejected,
     );
   }
 
@@ -42,6 +46,7 @@ class PendingMutation {
       'encodedArgs': encodedArgs.toList(),
       'createdAt': createdAt.toIso8601String(),
       'optimisticChanges': optimisticChanges?.map((c) => c.toJson()).toList(),
+      if (insertRejected) 'insertRejected': true,
     };
   }
 
@@ -65,6 +70,7 @@ class PendingMutation {
           ?.whereType<Map<String, dynamic>>()
           .map(OptimisticChange.fromJson)
           .toList(),
+      insertRejected: json['insertRejected'] == true,
     );
   }
 

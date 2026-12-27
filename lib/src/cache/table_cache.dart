@@ -308,6 +308,8 @@ class TableCache<T> {
     bool reconnectInFlight = false,
     Set<int>? retainTags,
     bool Function(Map<String, dynamic> rowJson)? claimsRow,
+    void Function(dynamic primaryKey, Map<String, dynamic>? committedRowJson)?
+    onProtectedKeyCommitted,
   }) {
     final changes = _applyChanges(
       BsatnRowList.empty(),
@@ -315,6 +317,7 @@ class TableCache<T> {
       protectedKeys: protectedKeys,
       reconcile: reconnectInFlight,
       sameRow: _sameContent,
+      onProtectedKeyCommitted: onProtectedKeyCommitted,
     );
 
     final snapshotKeys = changes.serverPresentKeys;
@@ -330,6 +333,8 @@ class TableCache<T> {
         _rowOwners.remove(pk);
         if (protectedKeys == null || !protectedKeys.contains(pk)) {
           toEvict.add(pk);
+        } else {
+          onProtectedKeyCommitted?.call(pk, null);
         }
       }
     }
@@ -345,7 +350,10 @@ class TableCache<T> {
         if (snapshotKeys.contains(pk)) continue;
         if (tags.isNotEmpty) continue;
         if (_rowOwners.containsKey(pk)) continue;
-        if (protectedKeys != null && protectedKeys.contains(pk)) continue;
+        if (protectedKeys != null && protectedKeys.contains(pk)) {
+          onProtectedKeyCommitted?.call(pk, null);
+          continue;
+        }
         toEvict.add(pk);
       }
     }
@@ -505,6 +513,8 @@ class TableCache<T> {
     bool Function(Set<int> owners)? retainWhere,
     bool Function(Set<int> owners)? carryWhere,
     EventContext? context,
+    void Function(dynamic primaryKey, Map<String, dynamic>? committedRowJson)?
+    onProtectedKeyCommitted,
   }) {
     if (_previousOwners.isEmpty) return 0;
     final evicted = <dynamic>[];
@@ -515,8 +525,11 @@ class TableCache<T> {
         carried[pk] = entry.value;
         continue;
       }
-      if (protectedKeys != null && protectedKeys.contains(pk)) continue;
       if (retainWhere != null && retainWhere(entry.value.toSet())) continue;
+      if (protectedKeys != null && protectedKeys.contains(pk)) {
+        onProtectedKeyCommitted?.call(pk, null);
+        continue;
+      }
       evicted.add(pk);
     }
     _previousOwners
@@ -656,9 +669,9 @@ class TableCache<T> {
           )
           .map((e) => decoder.toJson(e.row)!);
     }
-    if (excludeRows.isEmpty) return all.toList();
+    if (excludeRows.isEmpty) return [..._unreadableJson, ...all];
     final remaining = List<Map<String, dynamic>>.of(excludeRows);
-    final out = <Map<String, dynamic>>[];
+    final out = <Map<String, dynamic>>[..._unreadableJson];
     for (final row in all) {
       final matchIndex = remaining.indexWhere((e) => _jsonEquals(e, row));
       if (matchIndex >= 0) {
@@ -668,6 +681,36 @@ class TableCache<T> {
       }
     }
     return out;
+  }
+
+  final List<Map<String, dynamic>> _unreadableJson = [];
+  bool _unreadableRowsLogged = false;
+
+  @internal
+  T? rowFromJson(Map<String, dynamic> json) {
+    try {
+      final row = decoder.fromJson(json);
+      if (row != null) return row;
+      _logUnreadableRow('the decoder returned null');
+    } catch (e) {
+      _logUnreadableRow(e);
+    }
+    return null;
+  }
+
+  @internal
+  dynamic primaryKeyFromJson(Map<String, dynamic> json) {
+    final row = rowFromJson(json);
+    return row == null ? null : decoder.getPrimaryKey(row);
+  }
+
+  void _logUnreadableRow(Object reason) {
+    if (_unreadableRowsLogged) return;
+    _unreadableRowsLogged = true;
+    SdkLogger.e(
+      'Rows of table "$tableName" cannot be read; they are kept in the '
+      'offline copy and skipped in memory. First error: $reason',
+    );
   }
 
   @internal
@@ -683,10 +726,12 @@ class TableCache<T> {
     _rowOwners.clear();
     _previousOwners.clear();
     _retainedTags.clear();
+    _unreadableJson.clear();
+    _unreadableTagRows.clear();
     for (final json in jsonRows) {
-      final row = decoder.fromJson(json);
+      final row = rowFromJson(json);
       if (row == null) {
-        SdkLogger.w('Failed to deserialize row in table "$tableName": $json');
+        _unreadableJson.add(json);
         continue;
       }
       final primaryKey = decoder.getPrimaryKey(row);
@@ -738,8 +783,10 @@ class TableCache<T> {
       if (tags.isEmpty) continue;
       out.add({'pk': pk.toString(), 'qtags': tags.toList()});
     }
-    return out;
+    return [..._unreadableTagRows, ...out];
   }
+
+  final List<Map<String, dynamic>> _unreadableTagRows = [];
 
   @internal
   void loadRetainedTags(List<Map<String, dynamic>> tagRows) {
@@ -752,7 +799,10 @@ class TableCache<T> {
       final tags = tagRow['qtags'];
       if (pkString is! String || tags is! List) continue;
       final pk = pksByString[pkString];
-      if (pk == null) continue;
+      if (pk == null) {
+        if (_unreadableJson.isNotEmpty) _unreadableTagRows.add(tagRow);
+        continue;
+      }
       final parsed = <int>{
         for (final tag in tags)
           if (tag is int) tag,
@@ -760,6 +810,12 @@ class TableCache<T> {
       if (parsed.isEmpty) continue;
       _retainedTags.putIfAbsent(pk, () => <int>{}).addAll(parsed);
     }
+  }
+
+  @internal
+  void retainRowWithTags(dynamic primaryKey, Set<int> tags) {
+    if (tags.isEmpty) return;
+    _retainedTags.putIfAbsent(primaryKey, () => <int>{}).addAll(tags);
   }
 
   @internal
