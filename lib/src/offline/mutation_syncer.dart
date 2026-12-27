@@ -480,25 +480,10 @@ class MutationSyncer implements MutationHandler {
     final table = _cache.getTableByName(tableName);
     if (table == null || !table.decoder.supportsJsonSerialization) return;
     final stopwatch = Stopwatch()..start();
-    final retained = _releaseOwnedRetainedInserts(tableName, table);
     final absentKeys = _optimisticState.reportedAbsentPrimaryKeysForTable(
       tableName,
     );
-    final absentRows = <Map<String, dynamic>>[];
-    for (final pk in absentKeys) {
-      final row = table.find(pk);
-      final json = row == null ? null : table.decoder.toJson(row);
-      if (json != null) absentRows.add(json);
-    }
-    final rows = table.toSerializable(
-      excludeRows: [
-        ..._optimisticState.optimisticPkInsertRowsForTable(tableName),
-        ...absentRows,
-        ...retained,
-      ],
-      excludeRequestIds: _optimisticState
-          .optimisticNoPkInsertRequestIdsForTable(tableName),
-    );
+    final rows = _tableRowsForSnapshot(tableName, table, absentKeys);
     final rowsMs = stopwatch.elapsedMilliseconds;
     await _storage.saveTableSnapshot(tableName, rows);
     final diskMs = stopwatch.elapsedMilliseconds - rowsMs;
@@ -506,10 +491,7 @@ class MutationSyncer implements MutationHandler {
     var tagCount = 0;
     var tagsMs = 0;
     if (resolver != null && table.hasPrimaryKey) {
-      final tagRows = table.tagsToSerializable(
-        resolver,
-        excludePrimaryKeys: absentKeys.toSet(),
-      );
+      final tagRows = _tagRowsForSnapshot(table, resolver, absentKeys);
       tagsMs = stopwatch.elapsedMilliseconds - rowsMs - diskMs;
       tagCount = tagRows.length;
       final tagStart = stopwatch.elapsedMilliseconds;
@@ -520,6 +502,62 @@ class MutationSyncer implements MutationHandler {
       'Snapshot "$tableName": ${rows.length} rows in ${rowsMs}ms, '
       '$tagCount tag rows in ${tagsMs}ms, disk ${diskMs}ms, '
       'total ${stopwatch.elapsedMilliseconds}ms',
+    );
+  }
+
+  Map<String, List<Map<String, dynamic>>> snapshotForHandover() {
+    final out = <String, List<Map<String, dynamic>>>{};
+    final resolver = querySetTagResolver;
+    for (final tableName in _cache.registeredTableNames) {
+      if (_cache.isEventTable(tableName)) continue;
+      final table = _cache.getTableByName(tableName);
+      if (table == null || !table.decoder.supportsJsonSerialization) continue;
+      final absentKeys = _optimisticState.reportedAbsentPrimaryKeysForTable(
+        tableName,
+      );
+      out[tableName] = _tableRowsForSnapshot(tableName, table, absentKeys);
+      if (resolver != null && table.hasPrimaryKey) {
+        out[tagSnapshotName(tableName)] = _tagRowsForSnapshot(
+          table,
+          resolver,
+          absentKeys,
+        );
+      }
+    }
+    return out;
+  }
+
+  List<Map<String, dynamic>> _tableRowsForSnapshot(
+    String tableName,
+    TableCache table,
+    List<dynamic> absentKeys,
+  ) {
+    final retained = _releaseOwnedRetainedInserts(tableName, table);
+    final absentRows = <Map<String, dynamic>>[];
+    for (final pk in absentKeys) {
+      final row = table.find(pk);
+      final json = row == null ? null : table.decoder.toJson(row);
+      if (json != null) absentRows.add(json);
+    }
+    return table.toSerializable(
+      excludeRows: [
+        ..._optimisticState.optimisticPkInsertRowsForTable(tableName),
+        ...absentRows,
+        ...retained,
+      ],
+      excludeRequestIds: _optimisticState
+          .optimisticNoPkInsertRequestIdsForTable(tableName),
+    );
+  }
+
+  List<Map<String, dynamic>> _tagRowsForSnapshot(
+    TableCache table,
+    QuerySetTags? Function(int querySetId, String tableName) resolver,
+    List<dynamic> absentKeys,
+  ) {
+    return table.tagsToSerializable(
+      resolver,
+      excludePrimaryKeys: absentKeys.toSet(),
     );
   }
 

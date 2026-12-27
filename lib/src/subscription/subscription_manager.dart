@@ -399,6 +399,10 @@ class SubscriptionManager {
     await _mutationSyncer?.flushPendingSnapshots();
   }
 
+  Map<String, List<Map<String, dynamic>>> snapshotForHandover() {
+    return _mutationSyncer?.snapshotForHandover() ?? {};
+  }
+
   // --- Lifecycle ---
 
   Future<void> dispose() async {
