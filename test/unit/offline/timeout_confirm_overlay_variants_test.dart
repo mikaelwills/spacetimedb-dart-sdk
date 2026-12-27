@@ -633,10 +633,7 @@ void main() {
           ),
         );
 
-        await expectLater(
-          syncer.syncPendingMutations(),
-          throwsA(isA<SpacetimeDbStorageException>()),
-        );
+        await syncer.syncPendingMutations();
         expect(
           await storage.getPendingMutations(),
           hasLength(1),

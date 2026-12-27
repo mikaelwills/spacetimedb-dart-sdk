@@ -399,6 +399,10 @@ class SubscriptionManager {
     _mutationSyncer?.clearSyncErrors();
   }
 
+  Future<void> dismissFailures(Iterable<String> requestIds) async {
+    await _mutationSyncer?.dismissFailures(requestIds);
+  }
+
   Future<void> flushOfflineSnapshots() async {
     await _mutationSyncer?.flushPendingSnapshots();
   }

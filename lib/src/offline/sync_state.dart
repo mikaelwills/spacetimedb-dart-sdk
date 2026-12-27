@@ -1,3 +1,4 @@
+import '../utils/sdk_logger.dart';
 import 'optimistic_change.dart';
 
 enum SyncStatus { idle, syncing, waitingToRetry, error }
@@ -18,6 +19,36 @@ class MutationSyncResult {
     this.expired = false,
     this.optimisticChanges,
   });
+
+  Map<String, dynamic> toJson() => {
+    'requestId': requestId,
+    'reducerName': reducerName,
+    'error': error,
+    'expired': expired,
+    'optimisticChanges': optimisticChanges?.map((c) => c.toJson()).toList(),
+  };
+
+  factory MutationSyncResult.fromJson(Map<String, dynamic> json) {
+    final rawChanges = json['optimisticChanges'] as List?;
+    final changes = <OptimisticChange>[];
+    for (final raw in rawChanges ?? const []) {
+      try {
+        changes.add(
+          OptimisticChange.fromJson(Map<String, dynamic>.from(raw as Map)),
+        );
+      } catch (e) {
+        SdkLogger.e('Skipping an unreadable change of a failed edit: $e');
+      }
+    }
+    return MutationSyncResult(
+      requestId: json['requestId'] as String,
+      reducerName: json['reducerName'] as String,
+      success: false,
+      error: json['error'] as String?,
+      expired: json['expired'] as bool? ?? false,
+      optimisticChanges: rawChanges == null ? null : changes,
+    );
+  }
 
   @override
   String toString() {

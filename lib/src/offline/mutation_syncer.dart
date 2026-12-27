@@ -55,6 +55,16 @@ class MutationSyncer implements MutationHandler {
   bool _timedOutAwaitingRetry = false;
   final Set<String> _unreadableTables = {};
 
+  static const String failuresSnapshotName = '__failures__';
+  final List<MutationSyncResult> _failures = [];
+  final Set<String> _awaitingDequeue = {};
+  int _failureTotal = 0;
+  bool _failuresUnreadable = false;
+  final Set<String> _dismissalsInFlight = {};
+  Timer? _failureRetryTimer;
+
+  bool get _persistsFailures => _policy.maxRetainedFailures == null;
+
   late final AwaitedRows _awaitedRows = AwaitedRows(_cache);
 
   static const Duration snapshotFlushWindow = Duration(seconds: 2);
@@ -164,9 +174,111 @@ class MutationSyncer implements MutationHandler {
   }
 
   void clearSyncErrors() {
+    unawaited(dismissFailures([for (final f in _failures) f.requestId]));
+    if (!_persistsFailures) {
+      _failureTotal = 0;
+      _publishFailures();
+    }
+  }
+
+  Future<void> dismissFailures(Iterable<String> requestIds) async {
+    final ids = requestIds.toSet();
+    if (_disposed || ids.isEmpty) return;
+    if (!_persistsFailures) {
+      final before = _failures.length;
+      _failures.removeWhere((f) => ids.contains(f.requestId));
+      final removed = before - _failures.length;
+      _failureTotal = _failureTotal > removed ? _failureTotal - removed : 0;
+      _publishFailures();
+      return;
+    }
+    _dismissalsInFlight.addAll(ids);
+    if (!await _persistFailures(dismissing: ids)) {
+      _failureRetryTimer?.cancel();
+      _failureRetryTimer = Timer(_initialRetryDelay, () {
+        _failureRetryTimer = null;
+        unawaited(dismissFailures(ids));
+      });
+      return;
+    }
+    _dismissalsInFlight.removeAll(ids);
+    _failureTotal = _failures.length;
+    _publishFailures();
+    for (final requestId in ids) {
+      if (!_awaitingDequeue.contains(requestId)) continue;
+      try {
+        await _storage.dequeueMutation(requestId);
+      } catch (e) {
+        SdkLogger.e('Dequeue of a dismissed change failed: $e');
+        continue;
+      }
+      _awaitingDequeue.remove(requestId);
+      _decrementPendingCount();
+    }
+  }
+
+  void _publishFailures() {
     _updateSyncState(
-      _currentSyncState.copyWith(failedCount: 0, recentFailures: const []),
+      _currentSyncState.copyWith(
+        failedCount: _failureTotal,
+        recentFailures: List<MutationSyncResult>.of(_failures),
+      ),
     );
+  }
+
+  MutationSyncResult? _decodeFailure(Map<String, dynamic> entry) {
+    try {
+      return MutationSyncResult.fromJson(entry);
+    } catch (e) {
+      SdkLogger.e('Skipping a failed change that cannot be read: $e');
+      return null;
+    }
+  }
+
+  Future<bool> _persistFailures({Set<String> dismissing = const {}}) async {
+    try {
+      if (_failuresUnreadable) {
+        final onDisk = await _storage.loadTableSnapshot(failuresSnapshotName);
+        final known = {for (final f in _failures) f.requestId};
+        final older = <MutationSyncResult>[];
+        for (final entry in onDisk ?? const <Map<String, dynamic>>[]) {
+          final failure = _decodeFailure(entry);
+          if (failure != null && known.add(failure.requestId)) {
+            older.add(failure);
+          }
+        }
+        _failures.insertAll(0, older);
+        _failuresUnreadable = false;
+      }
+      final keep = [
+        for (final f in _failures)
+          if (!dismissing.contains(f.requestId)) f,
+      ];
+      await _storage.saveTableSnapshot(failuresSnapshotName, [
+        for (final f in keep) f.toJson(),
+      ]);
+      _failures.removeWhere((f) => dismissing.contains(f.requestId));
+      return true;
+    } catch (e) {
+      SdkLogger.e('Saving failed changes failed: $e');
+      return false;
+    }
+  }
+
+  Future<bool> _saveAndDequeueFailures() async {
+    if (_awaitingDequeue.isEmpty) return true;
+    if (!await _persistFailures()) return false;
+    for (final requestId in _awaitingDequeue.toList()) {
+      try {
+        await _storage.dequeueMutation(requestId);
+      } catch (e) {
+        SdkLogger.e('Dequeue of a saved failed change failed: $e');
+        return false;
+      }
+      _awaitingDequeue.remove(requestId);
+      _decrementPendingCount();
+    }
+    return true;
   }
 
   void cancelRetry() {
@@ -340,6 +452,26 @@ class MutationSyncer implements MutationHandler {
 
       SdkLogger.w('CACHE_LOAD: done, tables=$loadedTables rows=$loadedRows');
 
+      if (_persistsFailures) {
+        try {
+          final saved = await _storage.loadTableSnapshot(failuresSnapshotName);
+          for (final entry in saved ?? const <Map<String, dynamic>>[]) {
+            final failure = _decodeFailure(entry);
+            if (failure != null &&
+                !_failures.any((f) => f.requestId == failure.requestId)) {
+              _failures.add(failure);
+            }
+          }
+        } catch (e) {
+          SdkLogger.e(
+            'Failed changes cannot be read, not saved until the next start: $e',
+          );
+          _failuresUnreadable = true;
+        }
+        _failureTotal = _failures.length;
+        _publishFailures();
+      }
+
       final pending = await _storage.getPendingMutations();
       final rejectedInsertKeys = <RowKey>{
         for (final mutation in pending)
@@ -347,7 +479,12 @@ class MutationSyncer implements MutationHandler {
             for (final change in mutation.optimisticChanges ?? const [])
               ?_rowKeyOfChange(change),
       };
+      final failedIds = {for (final f in _failures) f.requestId};
       for (final mutation in pending) {
+        if (failedIds.contains(mutation.requestId)) {
+          _awaitingDequeue.add(mutation.requestId);
+          continue;
+        }
         _optimisticState.markRequestDurablyQueued(mutation.requestId);
         _optimisticState.applyOptimisticChanges(mutation.requestId, [
           for (final change in mutation.optimisticChanges ?? const [])
@@ -542,6 +679,12 @@ class MutationSyncer implements MutationHandler {
 
   Map<String, List<Map<String, dynamic>>> snapshotForHandover() {
     final out = <String, List<Map<String, dynamic>>>{};
+    if (_persistsFailures && !_failuresUnreadable) {
+      out[failuresSnapshotName] = [
+        for (final f in _failures)
+          if (!_dismissalsInFlight.contains(f.requestId)) f.toJson(),
+      ];
+    }
     final resolver = querySetTagResolver;
     for (final tableName in _cache.registeredTableNames) {
       if (_cache.isEventTable(tableName)) continue;
@@ -652,8 +795,16 @@ class MutationSyncer implements MutationHandler {
       SdkLogger.d('Syncing ${pending.length} pending mutations');
 
       for (final mutation in pending) {
+        if (_awaitingDequeue.contains(mutation.requestId)) continue;
         if (_awaitedRows.holdIfBlocked(mutation)) continue;
-        final step = await _processMutation(mutation, cycleFailures);
+        final _SyncStep step;
+        try {
+          step = await _processMutation(mutation, cycleFailures);
+        } catch (e) {
+          SdkLogger.e('Sending a pending change failed, pausing the queue: $e');
+          _lastCyclePaused = true;
+          break;
+        }
         if (step == _SyncStep.stop) return;
         if (step == _SyncStep.pauseQueue) {
           _lastCyclePaused = true;
@@ -921,8 +1072,6 @@ class MutationSyncer implements MutationHandler {
     await _rollBackAndSave(mutation);
     _abortRecheckCount.remove(mutation.requestId);
     _optimisticState.clearConfirmedOverlay(mutation.requestId);
-    await _storage.dequeueMutation(mutation.requestId);
-    _decrementPendingCount();
     SdkLogger.w('Discarding mutation ${mutation.reducerName}: $reason');
     final failure = MutationSyncResult(
       requestId: mutation.requestId,
@@ -932,6 +1081,15 @@ class MutationSyncer implements MutationHandler {
       expired: expired,
       optimisticChanges: mutation.optimisticChanges,
     );
+    if (_persistsFailures) {
+      if (!_failures.any((f) => f.requestId == mutation.requestId)) {
+        _failures.add(failure);
+      }
+      _awaitingDequeue.add(mutation.requestId);
+    } else {
+      await _storage.dequeueMutation(mutation.requestId);
+      _decrementPendingCount();
+    }
     cycleFailures.add(failure);
     if (!_disposed) {
       _mutationSyncResultController.add(failure);
@@ -1201,28 +1359,24 @@ class MutationSyncer implements MutationHandler {
     required bool afterNewEdit,
   }) async {
     try {
+      if (_persistsFailures) {
+        await _saveAndDequeueFailures();
+      } else if (cycleFailures.isNotEmpty) {
+        _failureTotal += cycleFailures.length;
+        final kept = _capFailures([..._failures, ...cycleFailures]);
+        _failures
+          ..clear()
+          ..addAll(kept);
+      }
       final remaining = await _storage.getPendingMutations();
       _cachedPendingCount = remaining.length;
+      if (_persistsFailures) _failureTotal = _failures.length;
       SdkLogger.d(
         'syncPendingMutations: remaining=$_cachedPendingCount, '
-        'failures=${cycleFailures.length}, setting idle',
+        'failures=$_failureTotal, setting idle',
       );
-
-      int failedCount;
-      List<MutationSyncResult> recentFailures;
-      if (cycleFailures.isNotEmpty) {
-        failedCount = _currentSyncState.failedCount + cycleFailures.length;
-        recentFailures = _capFailures([
-          ..._currentSyncState.recentFailures,
-          ...cycleFailures,
-        ]);
-      } else if (remaining.isEmpty) {
-        failedCount = 0;
-        recentFailures = const [];
-      } else {
-        failedCount = _currentSyncState.failedCount;
-        recentFailures = _currentSyncState.recentFailures;
-      }
+      final failedCount = _failureTotal;
+      final recentFailures = List<MutationSyncResult>.of(_failures);
 
       if (remaining.isNotEmpty && _connection.state is Connected) {
         if (!(afterNewEdit && (_retryTimer?.isActive ?? false))) {

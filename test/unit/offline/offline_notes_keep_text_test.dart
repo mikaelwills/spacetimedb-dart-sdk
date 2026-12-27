@@ -349,9 +349,9 @@ void main() {
         _reducerCommittedNoQuerySets(requestId: created),
       );
       await _settle();
+      final beforeRename = connection.sentMessages.length;
       _rename(manager, path: '/a/1', from: 'n1', to: 'n2');
-      await _settle();
-      final renameSent = connection.getLastSentRequestId();
+      final renameSent = await _sendAfter(connection, beforeRename);
 
       await _subscribeEmpty(
         manager,

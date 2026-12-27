@@ -583,6 +583,7 @@ void main() {
       );
       await subscribed.timeout(const Duration(seconds: 2));
 
+      final beforeCreate = connection.sentMessages.length;
       unawaited(
         manager.reducers.call(
           'create_folder',
@@ -595,8 +596,8 @@ void main() {
           ],
         ),
       );
-      await _settle();
-      final created = connection.getLastSentRequestId();
+      final created = await _sendAfter(connection, beforeCreate);
+      final beforeRename = connection.sentMessages.length;
       _rename(manager, path: '/a/guess', from: 'guess', to: 'renamed');
       await _settle();
 
@@ -608,8 +609,7 @@ void main() {
           inserts: [_folder('/a/real', 'real')],
         ),
       );
-      await _settle();
-      final renameSent = connection.getLastSentRequestId();
+      final renameSent = await _sendAfter(connection, beforeRename);
       connection.simulateIncoming(
         _reducerFailed(requestId: renameSent, message: 'no'),
       );
@@ -840,11 +840,11 @@ void main() {
         await _settle();
         unawaited(sessionThree.syncPendingMutations());
         final firstSent = await _sendAfter(third, 1);
+        final afterFirst = third.sentMessages.length;
         third.simulateIncoming(
           _reducerFailed(requestId: firstSent, message: 'no'),
         );
-        await _settle();
-        final resent = await _sendAfter(third, 0);
+        final resent = await _sendAfter(third, afterFirst);
         third.simulateIncoming(
           _reducerFailed(requestId: resent, message: 'no'),
         );

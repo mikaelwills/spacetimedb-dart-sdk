@@ -116,35 +116,39 @@ void main() {
       );
     });
 
-    test(
-      'error state persists across flushes, clean flush resets it',
-      () async {
-        var rejectAll = true;
-        final harness = _Harness(
-          respond: (name) =>
-              rejectAll ? _rejected(name, 'locked') : _committed(name),
-        );
-        await harness.storage.enqueueMutation(_mutation('r1', 'update_note'));
+    test('error state persists across flushes until dismissed', () async {
+      var rejectAll = true;
+      final harness = _Harness(
+        respond: (name) =>
+            rejectAll ? _rejected(name, 'locked') : _committed(name),
+      );
+      await harness.storage.enqueueMutation(_mutation('r1', 'update_note'));
 
-        await harness.syncer.syncPendingMutations();
-        expect(harness.syncer.syncState.hasError, isTrue);
-        expect(harness.syncer.syncState.failedCount, equals(1));
+      await harness.syncer.syncPendingMutations();
+      expect(harness.syncer.syncState.hasError, isTrue);
+      expect(harness.syncer.syncState.failedCount, equals(1));
 
-        rejectAll = false;
-        await harness.storage.enqueueMutation(_mutation('r2', 'update_note'));
-        await harness.syncer.updatePendingCount();
-        expect(
-          harness.syncer.syncState.hasError,
-          isTrue,
-          reason: 'badge survives until a clean flush resolves it',
-        );
+      rejectAll = false;
+      await harness.storage.enqueueMutation(_mutation('r2', 'update_note'));
+      await harness.syncer.updatePendingCount();
+      expect(
+        harness.syncer.syncState.hasError,
+        isTrue,
+        reason: 'badge survives until a clean flush resolves it',
+      );
 
-        await harness.syncer.syncPendingMutations();
-        expect(harness.syncer.syncState.hasError, isFalse);
-        expect(harness.syncer.syncState.failedCount, equals(0));
-        expect(harness.syncer.syncState.recentFailures, isEmpty);
-      },
-    );
+      await harness.syncer.syncPendingMutations();
+      expect(
+        harness.syncer.syncState.hasError,
+        isTrue,
+        reason: 'a clean flush does not clear a failure the person has not dismissed',
+      );
+      expect(harness.syncer.syncState.failedCount, equals(1));
+
+      harness.syncer.clearSyncErrors();
+      expect(harness.syncer.syncState.hasError, isFalse);
+      expect(harness.syncer.syncState.recentFailures, isEmpty);
+    });
 
     test('clearSyncErrors dismisses without a flush', () async {
       final harness = _Harness(respond: (name) => _rejected(name, 'denied'));
