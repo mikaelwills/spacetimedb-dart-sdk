@@ -6,6 +6,7 @@ import 'package:test/test.dart';
 import 'package:spacetimedb_sdk/codegen.dart';
 import 'package:spacetimedb_sdk/protocol.dart';
 import 'package:spacetimedb_sdk/src/cache/client_cache.dart';
+import 'package:spacetimedb_sdk/src/connection/spacetimedb_connection.dart';
 import 'package:spacetimedb_sdk/src/offline/impl/json_file_storage.dart';
 import 'package:spacetimedb_sdk/src/offline/mutation_syncer.dart';
 import 'package:spacetimedb_sdk/src/offline/offline_storage.dart';
@@ -15,6 +16,7 @@ import 'package:spacetimedb_sdk/src/subscription/subscription_manager.dart';
 import 'package:spacetimedb_sdk/src/utils/sdk_logger.dart';
 
 import '../../generated/folder.dart';
+import '../../helpers/reconnect_replay.dart';
 import '../../mocks/mock_connection.dart';
 
 const _shortWait = Duration(milliseconds: 20);
@@ -131,8 +133,27 @@ Uint8List _reducerFailed({required int requestId, required String message}) {
   return encoder.toBytes();
 }
 
+Uint8List _subscriptionErrorFrame({
+  required int querySetId,
+  required String error,
+}) {
+  final encoder = BsatnEncoder()
+    ..writeU8(0)
+    ..writeU8(3);
+  encoder.writeOption<int>(null, (v) => encoder.writeU32(v));
+  encoder.writeU32(querySetId);
+  encoder.writeString(error);
+  return encoder.toBytes();
+}
+
 Folder _folder(String path, String name) =>
     Folder(path: path, name: name, createdAt: Int64(0));
+
+Uint8List _folderBytes(Folder folder) {
+  final encoder = BsatnEncoder();
+  folder.encodeBsatn(encoder);
+  return encoder.toBytes();
+}
 
 Future<void> _settle() async {
   for (var i = 0; i < 5; i++) {
@@ -148,6 +169,8 @@ Future<void> _waitUntil(Future<bool> Function() condition) async {
   fail('condition not met in time');
 }
 
+final List<SubscriptionManager> _openManagers = [];
+
 SubscriptionManager _manager(
   MockConnection connection,
   JsonFileStorage storage, {
@@ -159,6 +182,7 @@ SubscriptionManager _manager(
     retainRowsOnUnsubscribe: retain,
   );
   manager.cache.registerDecoder<Folder>('folder', FolderDecoder());
+  _openManagers.add(manager);
   return manager;
 }
 
@@ -178,7 +202,731 @@ void main() {
   });
 
   tearDown(() async {
+    for (final manager in _openManagers) {
+      await manager.dispose();
+    }
+    _openManagers.clear();
+    await _settle();
     if (await tempDir.exists()) await tempDir.delete(recursive: true);
+  });
+
+  group('E3: a server without batch replies', () {
+    test('a row of an answered set that the reconnect no longer delivers is '
+        'evicted, while the errored set keeps its rows', () async {
+      final connection = MockConnection();
+      connection.mockState = const Connected();
+      setSubscribeBatchUnsupported(connection, true);
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
+
+      final subscribeA = manager.subscribe([
+        "SELECT * FROM folder WHERE path LIKE '/a/%'",
+      ]);
+      connection.simulateIncoming(
+        _subscribeApplied(
+          requestId: 0,
+          querySetId: 1,
+          rowsByTable: {
+            'folder': [_folder('/a/x', 'old')],
+          },
+        ),
+      );
+      await subscribeA.timeout(const Duration(seconds: 2));
+      final subscribeB = manager.subscribe([
+        "SELECT * FROM folder WHERE path LIKE '/b/%'",
+      ]);
+      connection.simulateIncoming(
+        _subscribeApplied(
+          requestId: 0,
+          querySetId: 2,
+          rowsByTable: {
+            'folder': [_folder('/b/y', 'other')],
+          },
+        ),
+      );
+      await subscribeB.timeout(const Duration(seconds: 2));
+
+      await connection.disconnect();
+      await pumpEventQueue();
+      await connection.connect();
+      await pumpEventQueue();
+      connection.simulateIncoming(
+        _subscriptionErrorFrame(querySetId: 1, error: 'server exploded'),
+      );
+      connection.simulateIncoming(
+        _subscribeApplied(requestId: 0, querySetId: 2),
+      );
+      await _settle();
+
+      final table = manager.cache.getTableByName('folder')!;
+      expect(table.find('/b/y'), isNull);
+      expect(table.find('/a/x')?.name, equals('old'));
+      await manager.dispose();
+    });
+
+    test('an errored set keeps its rows through the reconnect', () async {
+      final connection = MockConnection();
+      connection.mockState = const Connected();
+      setSubscribeBatchUnsupported(connection, true);
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
+
+      final subscribeA = manager.subscribe([
+        "SELECT * FROM folder WHERE path LIKE '/a/%'",
+      ]);
+      connection.simulateIncoming(
+        _subscribeApplied(
+          requestId: 0,
+          querySetId: 1,
+          rowsByTable: {
+            'folder': [_folder('/a/x', 'old')],
+          },
+        ),
+      );
+      await subscribeA.timeout(const Duration(seconds: 2));
+
+      await connection.disconnect();
+      await pumpEventQueue();
+      await connection.connect();
+      await pumpEventQueue();
+      connection.simulateIncoming(
+        _subscriptionErrorFrame(querySetId: 1, error: 'server exploded'),
+      );
+      await _settle();
+
+      expect(
+        manager.cache.getTableByName('folder')!.find('/a/x')?.name,
+        equals('old'),
+      );
+      await manager.dispose();
+    });
+  });
+
+  group('E3: a query opened during the reconnect replay', () {
+    test('the deletion is still reported, so a rejected edit leaves the file '
+        'gone', () async {
+      final connection = MockConnection();
+      connection.mockState = const Connected();
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
+      await connection.connect();
+
+      final subscribeA = manager.subscribe([
+        "SELECT * FROM folder WHERE path LIKE '/a/%'",
+      ]);
+      connection.simulateIncoming(
+        _subscribeApplied(
+          requestId: 0,
+          querySetId: 1,
+          rowsByTable: {
+            'folder': [_folder('/a/x', 'old')],
+          },
+        ),
+      );
+      await subscribeA.timeout(const Duration(seconds: 2));
+
+      unawaited(
+        manager.reducers.call(
+          'rename_folder',
+          Uint8List(0),
+          optimisticChanges: [
+            OptimisticChange.update(
+              'folder',
+              _folder('/a/x', 'old').toJson(),
+              _folder('/a/x', 'new').toJson(),
+            ),
+          ],
+        ),
+      );
+      await pumpEventQueue();
+
+      await connection.disconnect();
+      await pumpEventQueue();
+      await connection.connect();
+      await pumpEventQueue();
+
+      final replayAnswerForA = reconnectReplayFrames(
+        connection.sentMessages,
+        applied: {1: queryRows({})},
+      );
+      final subscribeB = manager.subscribe([
+        "SELECT * FROM folder WHERE path LIKE '/b/%'",
+      ]);
+      await pumpEventQueue();
+      for (final frame in replayAnswerForA) {
+        connection.simulateIncoming(frame);
+      }
+      await _settle();
+      connection.simulateIncoming(
+        _subscribeApplied(
+          requestId: connection.getLastSentRequestId(),
+          querySetId: 2,
+          rowsByTable: {
+            'folder': [_folder('/b/y', 'other')],
+          },
+        ),
+      );
+      await subscribeB.timeout(const Duration(seconds: 2));
+      await pumpEventQueue();
+
+      final resentRequestId = connection.getLastSentRequestId();
+      connection.simulateIncoming(
+        _reducerFailed(requestId: resentRequestId, message: 'no'),
+      );
+      await _settle();
+
+      expect(manager.cache.getTableByName('folder')!.find('/a/x'), isNull);
+      await manager.dispose();
+    });
+  });
+
+  group('E6: a new note with a second edit waiting', () {
+    test('second-edit-tag offline copy: the note is in the offline copy after '
+        'both edits are confirmed', () async {
+      final connection = MockConnection();
+      connection.mockState = const Connected();
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
+
+      final subscribeA = manager.subscribe([
+        "SELECT * FROM folder WHERE path LIKE '/a/%'",
+      ]);
+      connection.simulateIncoming(
+        _subscribeApplied(requestId: 0, querySetId: 1),
+      );
+      await subscribeA.timeout(const Duration(seconds: 2));
+
+      unawaited(
+        manager.reducers.call(
+          'create_folder',
+          Uint8List(0),
+          optimisticChanges: [
+            OptimisticChange.insert('folder', _folder('/n/new', 'n').toJson()),
+          ],
+        ),
+      );
+      await pumpEventQueue();
+      final createId = connection.getLastSentRequestId();
+
+      unawaited(
+        manager.reducers.call(
+          'rename_folder',
+          Uint8List(0),
+          optimisticChanges: [
+            OptimisticChange.update(
+              'folder',
+              _folder('/n/new', 'n').toJson(),
+              _folder('/n/new', 'm').toJson(),
+            ),
+          ],
+        ),
+      );
+      await pumpEventQueue();
+      final editId = connection.getLastSentRequestId();
+
+      connection.simulateIncoming(
+        _reducerCommittedNoQuerySets(requestId: createId),
+      );
+      await _settle();
+      connection.simulateIncoming(
+        _reducerCommittedNoQuerySets(requestId: editId),
+      );
+      await _settle();
+      await manager.dispose();
+
+      final restartedConnection = MockConnection();
+      restartedConnection.mockState = const Connected();
+      final restarted = _manager(restartedConnection, await _openStorage(dir));
+      await restarted.loadFromOfflineCache();
+      expect(
+        restarted.cache.getTableByName('folder')!.find('/n/new')?.name,
+        equals('m'),
+      );
+      await restarted.dispose();
+    });
+  });
+
+  group('new-note-late-save: a new note saved after the timeout', () {
+    test('a new folder whose insert times out and whose late reply arrives is '
+        'still shown', () async {
+      final connection = MockConnection();
+      connection.mockState = const Connected();
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
+
+      final subscribeA = manager.subscribe([
+        "SELECT * FROM folder WHERE path LIKE '/a/%'",
+      ]);
+      connection.simulateIncoming(
+        _subscribeApplied(requestId: 0, querySetId: 1),
+      );
+      await subscribeA.timeout(const Duration(seconds: 2));
+
+      unawaited(
+        manager.reducers
+            .call(
+              'create_folder',
+              Uint8List(0),
+              timeout: const Duration(milliseconds: 1),
+              optimisticChanges: [
+                OptimisticChange.insert(
+                  'folder',
+                  _folder('/a/new', 'n').toJson(),
+                ),
+              ],
+            )
+            .then<void>((_) {}, onError: (Object _) {}),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final requestId = connection.getLastSentRequestId();
+
+      connection.simulateIncoming(
+        _reducerCommittedNoQuerySets(requestId: requestId),
+      );
+      await _settle();
+
+      expect(
+        manager.cache.getTableByName('folder')!.find('/a/new')?.name,
+        equals('n'),
+      );
+      expect(await storage.getPendingMutations(), isEmpty);
+      await manager.dispose();
+    });
+
+    test('a new folder whose insert times out, is saved late, and whose resend '
+        'is rejected is still shown and leaves the queue', () async {
+      final connection = MockConnection();
+      connection.mockState = const Connected();
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
+      manager.reducers.defaultTimeout = const Duration(milliseconds: 100);
+
+      final subscribeA = manager.subscribe([
+        "SELECT * FROM folder WHERE path LIKE '/a/%'",
+      ]);
+      connection.simulateIncoming(
+        _subscribeApplied(requestId: 0, querySetId: 1),
+      );
+      await subscribeA.timeout(const Duration(seconds: 2));
+
+      unawaited(
+        manager.reducers
+            .call(
+              'create_folder',
+              Uint8List(0),
+              optimisticChanges: [
+                OptimisticChange.insert(
+                  'folder',
+                  _folder('/a/new', 'n').toJson(),
+                ),
+              ],
+            )
+            .then<void>((_) {}, onError: (Object _) {}),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final firstRequestId = connection.getLastSentRequestId();
+
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final beforeResend = connection.sentMessages.length;
+      unawaited(manager.syncPendingMutations());
+      await _waitUntil(
+        () async => connection.sentMessages.length > beforeResend,
+      );
+      final resendId = connection.getSentRequestId(
+        connection.sentMessages.length - 1,
+      );
+
+      connection.simulateIncoming(
+        _reducerCommittedNoQuerySets(requestId: firstRequestId),
+      );
+      connection.simulateIncoming(
+        _reducerFailed(requestId: resendId, message: 'no'),
+      );
+      await _settle();
+
+      expect(
+        manager.cache.getTableByName('folder')!.find('/a/new')?.name,
+        equals('n'),
+      );
+      expect(await storage.getPendingMutations(), isEmpty);
+      await manager.dispose();
+    });
+  });
+
+  group('E1: a late reply carrying the server row', () {
+    test(
+      'a late committed reply with the server row shows the server row',
+      () async {
+        final connection = MockConnection();
+        connection.mockState = const Connected();
+        final storage = await _openStorage(dir);
+        final manager = _manager(connection, storage);
+
+        final subscribeA = manager.subscribe([
+          "SELECT * FROM folder WHERE path LIKE '/a/%'",
+        ]);
+        connection.simulateIncoming(
+          _subscribeApplied(
+            requestId: 0,
+            querySetId: 1,
+            rowsByTable: {
+              'folder': [_folder('/a/x', 'old')],
+            },
+          ),
+        );
+        await subscribeA.timeout(const Duration(seconds: 2));
+
+        unawaited(
+          manager.reducers
+              .call(
+                'rename_folder',
+                Uint8List(0),
+                timeout: const Duration(milliseconds: 1),
+                optimisticChanges: [
+                  OptimisticChange.update(
+                    'folder',
+                    _folder('/a/x', 'old').toJson(),
+                    _folder('/a/x', 'local').toJson(),
+                  ),
+                ],
+              )
+              .then<void>((_) {}, onError: (Object _) {}),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final requestId = connection.getLastSentRequestId();
+
+        connection.simulateIncoming(
+          _reducerCommitted(
+            requestId: requestId,
+            querySetId: 1,
+            tableName: 'folder',
+            inserts: [_folder('/a/x', 'merged')],
+          ),
+        );
+        await _settle();
+
+        expect(
+          manager.cache.getTableByName('folder')!.find('/a/x')?.name,
+          equals('merged'),
+        );
+        expect(await storage.getPendingMutations(), isEmpty);
+        await manager.dispose();
+      },
+    );
+  });
+
+  group('D3: a timed-out edit the server saved', () {
+    test('a late committed reply through the wire counts the edit as saved and '
+        'shows the new text', () async {
+      final connection = MockConnection();
+      connection.mockState = const Connected();
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
+
+      final subscribeA = manager.subscribe([
+        "SELECT * FROM folder WHERE path LIKE '/a/%'",
+      ]);
+      connection.simulateIncoming(
+        _subscribeApplied(
+          requestId: 0,
+          querySetId: 1,
+          rowsByTable: {
+            'folder': [_folder('/a/x', 'old')],
+          },
+        ),
+      );
+      await subscribeA.timeout(const Duration(seconds: 2));
+
+      unawaited(
+        manager.reducers
+            .call(
+              'rename_folder',
+              Uint8List(0),
+              timeout: const Duration(milliseconds: 1),
+              optimisticChanges: [
+                OptimisticChange.update(
+                  'folder',
+                  _folder('/a/x', 'old').toJson(),
+                  _folder('/a/x', 'new').toJson(),
+                ),
+              ],
+            )
+            .then<void>((_) {}, onError: (Object _) {}),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final requestId = connection.getLastSentRequestId();
+
+      connection.simulateIncoming(
+        _reducerCommittedNoQuerySets(requestId: requestId),
+      );
+      await _settle();
+
+      expect(
+        manager.cache.getTableByName('folder')!.find('/a/x')?.name,
+        equals('new'),
+      );
+      expect(await storage.getPendingMutations(), isEmpty);
+      await manager.dispose();
+    });
+
+    test(
+      'a late committed reply for the first send, after its resend went out, '
+      'then the resend rejected: the edit counts as saved and the server row '
+      'shows',
+      () async {
+        final connection = MockConnection();
+        connection.mockState = const Connected();
+        final storage = await _openStorage(dir);
+        final manager = _manager(connection, storage);
+        manager.reducers.defaultTimeout = const Duration(milliseconds: 100);
+
+        final subscribeA = manager.subscribe([
+          "SELECT * FROM folder WHERE path LIKE '/a/%'",
+        ]);
+        connection.simulateIncoming(
+          _subscribeApplied(
+            requestId: 0,
+            querySetId: 1,
+            rowsByTable: {
+              'folder': [_folder('/a/x', 'old')],
+            },
+          ),
+        );
+        await subscribeA.timeout(const Duration(seconds: 2));
+
+        unawaited(
+          manager.reducers
+              .call(
+                'rename_folder',
+                Uint8List(0),
+                optimisticChanges: [
+                  OptimisticChange.update(
+                    'folder',
+                    _folder('/a/x', 'old').toJson(),
+                    _folder('/a/x', 'local').toJson(),
+                  ),
+                ],
+              )
+              .then<void>((_) {}, onError: (Object _) {}),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final firstRequestId = connection.getLastSentRequestId();
+
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        final beforeResend = connection.sentMessages.length;
+        unawaited(manager.syncPendingMutations());
+        await _waitUntil(
+          () async => connection.sentMessages.length > beforeResend,
+        );
+        final resendId = connection.getSentRequestId(
+          connection.sentMessages.length - 1,
+        );
+
+        connection.simulateIncoming(
+          _reducerCommitted(
+            requestId: firstRequestId,
+            querySetId: 1,
+            tableName: 'folder',
+            inserts: [_folder('/a/x', 'merged')],
+          ),
+        );
+        connection.simulateIncoming(
+          _reducerFailed(requestId: resendId, message: 'no'),
+        );
+        await _settle();
+
+        expect(
+          manager.cache.getTableByName('folder')!.find('/a/x')?.name,
+          equals('merged'),
+        );
+        expect(await storage.getPendingMutations(), isEmpty);
+        await manager.dispose();
+      },
+    );
+  });
+
+  group('D1: a merged file after a reconnect', () {
+    test('the reconnect snapshot shows the merged text when the resend gets an '
+        'empty commit', () async {
+      final connection = MockConnection();
+      connection.mockState = const Connected();
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
+      await connection.connect();
+
+      final subscribeA = manager.subscribe([
+        "SELECT * FROM folder WHERE path LIKE '/a/%'",
+      ]);
+      connection.simulateIncoming(
+        _subscribeApplied(
+          requestId: 0,
+          querySetId: 1,
+          rowsByTable: {
+            'folder': [_folder('/a/x', 'old')],
+          },
+        ),
+      );
+      await subscribeA.timeout(const Duration(seconds: 2));
+
+      unawaited(
+        manager.reducers.call(
+          'rename_folder',
+          Uint8List(0),
+          optimisticChanges: [
+            OptimisticChange.update(
+              'folder',
+              _folder('/a/x', 'old').toJson(),
+              _folder('/a/x', 'local').toJson(),
+            ),
+          ],
+        ),
+      );
+      await pumpEventQueue();
+
+      await connection.disconnect();
+      await pumpEventQueue();
+      await connection.connect();
+      await pumpEventQueue();
+      answerReconnectReplay(
+        connection,
+        applied: {
+          1: queryRows({
+            'folder': [_folderBytes(_folder('/a/x', 'merged'))],
+          }),
+        },
+      );
+      await pumpEventQueue();
+
+      final resentRequestId = connection.getLastSentRequestId();
+      connection.simulateIncoming(
+        _reducerCommittedNoQuerySets(requestId: resentRequestId),
+      );
+      await _settle();
+
+      expect(
+        manager.cache.getTableByName('folder')!.find('/a/x')?.name,
+        equals('merged'),
+      );
+      await manager.dispose();
+    });
+  });
+
+  group('D2: a file deleted on the server while its edit waits', () {
+    test(
+      'a reconnect snapshot without the file, then a reject, leaves the file '
+      'gone',
+      () async {
+        final connection = MockConnection();
+        connection.mockState = const Connected();
+        final storage = await _openStorage(dir);
+        final manager = _manager(connection, storage);
+        await connection.connect();
+
+        final subscribeA = manager.subscribe([
+          "SELECT * FROM folder WHERE path LIKE '/a/%'",
+        ]);
+        connection.simulateIncoming(
+          _subscribeApplied(
+            requestId: 0,
+            querySetId: 1,
+            rowsByTable: {
+              'folder': [_folder('/a/x', 'old')],
+            },
+          ),
+        );
+        await subscribeA.timeout(const Duration(seconds: 2));
+
+        unawaited(
+          manager.reducers.call(
+            'rename_folder',
+            Uint8List(0),
+            optimisticChanges: [
+              OptimisticChange.update(
+                'folder',
+                _folder('/a/x', 'old').toJson(),
+                _folder('/a/x', 'new').toJson(),
+              ),
+            ],
+          ),
+        );
+        await pumpEventQueue();
+        final requestId = connection.getLastSentRequestId();
+
+        await connection.disconnect();
+        await pumpEventQueue();
+        await connection.connect();
+        await pumpEventQueue();
+        answerReconnectReplay(connection, applied: {1: queryRows({})});
+        await pumpEventQueue();
+
+        final resentRequestId = connection.getLastSentRequestId();
+        expect(resentRequestId, isNot(equals(requestId)));
+        connection.simulateIncoming(
+          _reducerFailed(requestId: resentRequestId, message: 'no'),
+        );
+        await _settle();
+
+        expect(manager.cache.getTableByName('folder')!.find('/a/x'), isNull);
+        await manager.dispose();
+      },
+    );
+  });
+
+  group('E7: a set forgotten without keeping rows', () {
+    test(
+      'forgotten-set: an edit confirmed with an empty commit keeps its edited '
+      'text',
+      () async {
+        final connection = MockConnection();
+        connection.mockState = const Connected();
+        final storage = await _openStorage(dir);
+        final manager = _manager(connection, storage, retain: false);
+
+        final subscribeA = manager.subscribe([
+          "SELECT * FROM folder WHERE path LIKE '/a/%'",
+        ]);
+        connection.simulateIncoming(
+          _subscribeApplied(
+            requestId: 0,
+            querySetId: 1,
+            rowsByTable: {
+              'folder': [_folder('/a/x', 'old')],
+            },
+          ),
+        );
+        await subscribeA.timeout(const Duration(seconds: 2));
+
+        unawaited(
+          manager.reducers.call(
+            'rename_folder',
+            Uint8List(0),
+            optimisticChanges: [
+              OptimisticChange.update(
+                'folder',
+                _folder('/a/x', 'old').toJson(),
+                _folder('/a/x', 'new').toJson(),
+              ),
+            ],
+          ),
+        );
+        await pumpEventQueue();
+        final requestId = connection.getLastSentRequestId();
+
+        manager.forgetQuerySet(1);
+        await pumpEventQueue();
+
+        connection.simulateIncoming(
+          _reducerCommittedNoQuerySets(requestId: requestId),
+        );
+        await _settle();
+
+        expect(
+          manager.cache.getTableByName('folder')!.find('/a/x')?.name,
+          equals('new'),
+        );
+        await manager.dispose();
+      },
+    );
   });
 
   group('D1: a closed note keeps its offline copy', () {

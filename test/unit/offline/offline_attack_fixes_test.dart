@@ -720,6 +720,96 @@ void main() {
     );
   });
 
+  group('gone-note after a kill before any reject', () {
+    test(
+      'the server reports the note gone, the app is killed before either edit '
+      'is rejected: after the restart both rejects leave it gone from screen '
+      'and disk',
+      () async {
+        final first = _connected();
+        final sessionOne = _manager(first, await _openStorage(dir));
+        final subscribed = sessionOne.subscribe([
+          "SELECT * FROM folder WHERE path = '/a/x'",
+        ]);
+        first.simulateIncoming(
+          _subscribeApplied(
+            requestId: 0,
+            querySetId: 1,
+            rowsByTable: {
+              'folder': [_folder('/a/x', 'old')],
+            },
+          ),
+        );
+        await subscribed.timeout(const Duration(seconds: 2));
+        _rename(sessionOne, path: '/a/x', from: 'old', to: 'e1');
+        _rename(sessionOne, path: '/a/x', from: 'e1', to: 'e2');
+        await _settle();
+        await sessionOne.dispose();
+
+        final second = _connected();
+        final sessionTwo = _manager(second, await _openStorage(dir));
+        await sessionTwo.loadFromOfflineCache();
+        final resubscribed = sessionTwo.subscribe([
+          "SELECT * FROM folder WHERE path = '/a/x'",
+        ]);
+        second.simulateIncoming(
+          _subscribeApplied(
+            requestId: 0,
+            querySetId: 1,
+            rowsByTable: {'folder': const []},
+          ),
+        );
+        await resubscribed.timeout(const Duration(seconds: 2));
+        await _settle();
+        await sessionTwo.dispose();
+
+        final third = _connected();
+        final sessionThree = _manager(third, await _openStorage(dir));
+        await sessionThree.loadFromOfflineCache();
+        final thirdSubscribed = sessionThree.subscribe([
+          "SELECT * FROM folder WHERE path = '/a/x'",
+        ]);
+        third.simulateIncoming(
+          _subscribeApplied(
+            requestId: 0,
+            querySetId: 1,
+            rowsByTable: {'folder': const []},
+          ),
+        );
+        await thirdSubscribed.timeout(const Duration(seconds: 2));
+        await _settle();
+        unawaited(sessionThree.syncPendingMutations());
+        final firstSent = await _sendAfter(third, 1);
+        third.simulateIncoming(
+          _reducerFailed(requestId: firstSent, message: 'no'),
+        );
+        await _settle();
+        final resent = await _sendAfter(third, 0);
+        third.simulateIncoming(
+          _reducerFailed(requestId: resent, message: 'no'),
+        );
+        await _waitUntil(
+          () async =>
+              (await (await _openStorage(dir)).getPendingMutations()).isEmpty,
+        );
+        await _settle();
+
+        expect(
+          sessionThree.cache.getTableByName('folder')!.find('/a/x'),
+          isNull,
+        );
+        final onDisk = await (await _openStorage(dir))
+            .loadTableSnapshot('folder');
+        expect(
+          onDisk?.map((row) => row['path']) ?? const [],
+          isNot(contains('/a/x')),
+        );
+        await sessionThree.dispose();
+      },
+      timeout: const Timeout(Duration(seconds: 30)),
+    );
+  });
+
   group('tags-file', () {
     test('a tags file that cannot be read during one start keeps the closed '
         'notes of the table, and the tags file is not overwritten', () async {

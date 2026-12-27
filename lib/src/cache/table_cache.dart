@@ -216,7 +216,7 @@ class TableCache<T> {
       final owners = _rowOwners.putIfAbsent(pk, RowOwners.new);
       if (owners.isEmpty) onOwnershipGained?.call(pk);
       owners.add(querySetId);
-      _previousOwners.remove(pk);
+      _releasePreviousOwner(pk, querySetId);
     }
 
     final suppressInsertEvents = <dynamic>{};
@@ -238,7 +238,7 @@ class TableCache<T> {
     final toEvict = <dynamic>[];
     final surviving = <dynamic>[];
     for (final pk in changes.serverAbsentKeys) {
-      _previousOwners.remove(pk);
+      _releasePreviousOwner(pk, querySetId);
       final owners = _rowOwners[pk];
       if (owners == null) {
         if (trackImbalance && deletedRowValues.containsKey(pk)) {
@@ -247,6 +247,11 @@ class TableCache<T> {
             'OWNERSHIP_IMBALANCE[$tableName]: querySetId=$querySetId '
             'reported pk=$pk absent but it has no owner entry',
           );
+        }
+        if (_previousOwners.containsKey(pk)) {
+          surviving.add(pk);
+        } else if (protectedKeys?.contains(pk) == true) {
+          onProtectedKeyCommitted?.call(pk, null);
         }
         continue;
       }
@@ -261,7 +266,17 @@ class TableCache<T> {
       }
       if (owners.isEmpty) {
         _rowOwners.remove(pk);
+        if (_previousOwners.containsKey(pk)) {
+          if (protectedKeys?.contains(pk) == true) {
+            onProtectedKeyCommitted?.call(pk, null);
+          }
+          surviving.add(pk);
+          continue;
+        }
         toEvict.add(pk);
+        if (protectedKeys?.contains(pk) == true) {
+          onProtectedKeyCommitted?.call(pk, null);
+        }
       } else {
         surviving.add(pk);
       }
@@ -306,6 +321,7 @@ class TableCache<T> {
     bool reconnectInFlight = false,
     Set<int>? retainTags,
     bool Function(Map<String, dynamic> rowJson)? claimsRow,
+    Map<String, dynamic>? Function(dynamic primaryKey)? committedRowJsonFor,
     void Function(dynamic primaryKey, Map<String, dynamic>? committedRowJson)?
     onProtectedKeyCommitted,
   }) {
@@ -329,10 +345,27 @@ class TableCache<T> {
       owners.remove(querySetId);
       if (owners.isEmpty) {
         _rowOwners.remove(pk);
+        if (_previousOwners.containsKey(pk)) continue;
         if (protectedKeys == null || !protectedKeys.contains(pk)) {
           toEvict.add(pk);
         } else {
           onProtectedKeyCommitted?.call(pk, null);
+        }
+      }
+    }
+    if (!reconnectInFlight) {
+      for (final entry in _previousOwners.entries.toList()) {
+        final pk = entry.key;
+        if (!entry.value.contains(querySetId)) continue;
+        if (snapshotKeys.contains(pk)) continue;
+        _releasePreviousOwner(pk, querySetId);
+        if (_previousOwners.containsKey(pk) || _rowOwners.containsKey(pk)) {
+          continue;
+        }
+        if (protectedKeys != null && protectedKeys.contains(pk)) {
+          onProtectedKeyCommitted?.call(pk, null);
+        } else {
+          toEvict.add(pk);
         }
       }
     }
@@ -347,7 +380,7 @@ class TableCache<T> {
         if (tags.isEmpty) _retainedTags.remove(pk);
         if (snapshotKeys.contains(pk)) continue;
         if (tags.isNotEmpty) continue;
-        if (_rowOwners.containsKey(pk)) continue;
+        if (_isHeld(pk)) continue;
         if (protectedKeys != null && protectedKeys.contains(pk)) {
           onProtectedKeyCommitted?.call(pk, null);
           continue;
@@ -368,7 +401,7 @@ class TableCache<T> {
 
     for (final pk in snapshotKeys) {
       _rowOwners.putIfAbsent(pk, RowOwners.new).add(querySetId);
-      _previousOwners.remove(pk);
+      _releasePreviousOwner(pk, querySetId);
     }
 
     if (!reconnectInFlight) {
@@ -377,16 +410,19 @@ class TableCache<T> {
         if (pk == null) continue;
         if (snapshotKeys.contains(pk)) continue;
         if (protectedKeys != null && protectedKeys.contains(pk)) {
-          final json = decoder.toJson(row);
+          final json = committedRowJsonFor != null
+              ? committedRowJsonFor(pk)
+              : decoder.toJson(row);
           if (json != null &&
-              !_rowOwners.containsKey(pk) &&
+              !_isHeld(pk) &&
+              !_retainedTags.containsKey(pk) &&
               claimsRow != null &&
               claimsRow(json)) {
             onProtectedKeyCommitted?.call(pk, null);
           }
           continue;
         }
-        if (_rowOwners.containsKey(pk)) continue;
+        if (_isHeld(pk)) continue;
         if (_retainedTags.containsKey(pk)) continue;
         toEvict.add(pk);
         _sweepEvictionCount++;
@@ -489,6 +525,17 @@ class TableCache<T> {
     _evictEmittingDeletes(toEvict, deleteContext);
   }
 
+  bool _isHeld(dynamic primaryKey) =>
+      _rowOwners.containsKey(primaryKey) ||
+      _previousOwners.containsKey(primaryKey);
+
+  void _releasePreviousOwner(dynamic primaryKey, int querySetId) {
+    final owners = _previousOwners[primaryKey];
+    if (owners == null) return;
+    owners.remove(querySetId);
+    if (owners.isEmpty) _previousOwners.remove(primaryKey);
+  }
+
   @internal
   int get ownerEntryCount => _rowOwners.length;
 
@@ -496,6 +543,10 @@ class TableCache<T> {
   Set<dynamic> ownedKeys(dynamic primaryKey) =>
       (_rowOwners[primaryKey] ?? _previousOwners[primaryKey])?.toSet() ??
       const {};
+
+  @internal
+  Set<dynamic> liveOwnedKeys(dynamic primaryKey) =>
+      _rowOwners[primaryKey]?.toSet() ?? const {};
 
   @internal
   int get pendingOwnerEntryCount => _previousOwners.length;
@@ -528,6 +579,7 @@ class TableCache<T> {
     final carried = <dynamic, RowOwners>{};
     for (final entry in _previousOwners.entries) {
       final pk = entry.key;
+      if (_rowOwners.containsKey(pk)) continue;
       if (carryWhere != null && carryWhere(entry.value.toSet())) {
         carried[pk] = entry.value;
         continue;
@@ -766,8 +818,9 @@ class TableCache<T> {
 
   @internal
   List<Map<String, dynamic>> tagsToSerializable(
-    QuerySetTags? Function(int querySetId, String tableName) resolveQueryTags,
-  ) {
+    QuerySetTags? Function(int querySetId, String tableName) resolveQueryTags, {
+    Set<dynamic> excludePrimaryKeys = const {},
+  }) {
     final resolved = <int, QuerySetTags?>{};
     QuerySetTags? tagsOf(int querySetId) => resolved.putIfAbsent(
       querySetId,
@@ -781,6 +834,7 @@ class TableCache<T> {
       ..._previousOwners.keys,
     };
     for (final pk in pks) {
+      if (excludePrimaryKeys.contains(pk)) continue;
       final row = _rowsByPrimaryKey[pk];
       if (row == null) continue;
       final tags = <int>{...?_retainedTags[pk]};
@@ -1148,7 +1202,6 @@ class TableCache<T> {
     final changes = _RowChanges<T>();
     final oldValues = <dynamic, T>{};
     final pendingDeletes = <(dynamic, T)>[];
-    final protectedDeletedKeys = <dynamic>{};
     final protectedInsertedRows = <dynamic, T>{};
     final alreadyGoneKeys = <dynamic>{};
 
@@ -1169,7 +1222,6 @@ class TableCache<T> {
       final primaryKey = decoder.getPrimaryKey(row);
       if (primaryKey != null) {
         if (protectedKeys != null && protectedKeys.contains(primaryKey)) {
-          protectedDeletedKeys.add(primaryKey);
           continue;
         }
         changes.touchedKeys.add(primaryKey);
@@ -1240,10 +1292,6 @@ class TableCache<T> {
     if (onProtectedKeyCommitted != null) {
       for (final entry in protectedInsertedRows.entries) {
         onProtectedKeyCommitted(entry.key, decoder.toJson(entry.value));
-      }
-      for (final primaryKey in protectedDeletedKeys) {
-        if (protectedInsertedRows.containsKey(primaryKey)) continue;
-        onProtectedKeyCommitted(primaryKey, null);
       }
     }
 

@@ -46,6 +46,7 @@ class ReducerCaller {
   final _uuid = const Uuid();
 
   final Map<int, _PendingRequest> _pendingRequests = {};
+  final Map<int, String> _lateRequestIds = {};
 
   Duration defaultTimeout = const Duration(seconds: 10);
 
@@ -176,13 +177,19 @@ class ReducerCaller {
       );
     }
     _pendingRequests.clear();
+    _lateRequestIds.clear();
   }
+
+  String? lateUuidFor(int requestId) => _lateRequestIds[requestId];
+
+  void forgetLateUuid(int requestId) => _lateRequestIds.remove(requestId);
 
   void dispose() {
     for (var pending in _pendingRequests.values) {
       pending.dispose();
     }
     _pendingRequests.clear();
+    _lateRequestIds.clear();
   }
 
   bool get _isOnline => _connection.state is Connected;
@@ -303,6 +310,8 @@ class ReducerCaller {
   void _timeoutRequest(int requestId, String reducerName, Duration timeout) {
     final pending = _pendingRequests.remove(requestId);
     if (pending != null) {
+      final uuid = pending.uuidRequestId;
+      if (uuid != null) _lateRequestIds[requestId] = uuid;
       if (pending.hasOptimisticChanges) {
         _mutationHandler?.onRollbackOptimistic(requestId.toString());
       }

@@ -111,7 +111,11 @@ class SubscriptionManager {
     OfflineQueuePolicy queuePolicy = const OfflineQueuePolicy(),
     this._retainRowsOnUnsubscribe = false,
   }) {
-    _optimisticState = OptimisticStateManager(cache);
+    _optimisticState = OptimisticStateManager(
+      cache,
+      isQuerySetOpen: (querySetId) =>
+          _subscriptionsByQuerySetId.containsKey(querySetId),
+    );
 
     if (offlineStorage != null) {
       late ReducerCaller caller;
@@ -537,8 +541,10 @@ class SubscriptionManager {
 
       _reconnectInFlight = true;
       var allResubscribed = true;
+      final replayedSetIds = <int>{};
       try {
         final entries = _subscriptionsByQuerySetId.entries.toList();
+        replayedSetIds.addAll(entries.map((entry) => entry.key));
         SdkLogger.i(
           'Re-subscribing to ${entries.length} query sets concurrently...',
         );
@@ -576,11 +582,14 @@ class SubscriptionManager {
       if (_disposed) return;
       final liveSetIds = _subscriptionsByQuerySetId.keys.toSet();
       final everySetApplied = liveSetIds.every(_appliedSetIds.contains);
-      final everySetSettled = liveSetIds.every(
+      final replayedLiveIds = replayedSetIds.intersection(liveSetIds);
+      final everySetSettled = replayedLiveIds.every(
         (id) => _appliedSetIds.contains(id) || _batchErroredSetIds.contains(id),
       );
       if (allResubscribed && _connection.isConnected && everySetSettled) {
-        _finalizeReconnectGeneration(liveSetIds.intersection(_appliedSetIds));
+        _finalizeReconnectGeneration(
+          replayedLiveIds.intersection(_appliedSetIds),
+        );
         _consecutiveEvictionSkips = 0;
         if (everySetApplied) _subscriptionsReady.value = true;
       } else {
@@ -707,7 +716,6 @@ class SubscriptionManager {
             error: error,
           ),
         );
-        _batchErroredSetIds.add(result.querySetId);
         return Future.value();
     }
   }
@@ -908,6 +916,7 @@ class SubscriptionManager {
   }
 
   void _applySubscriptionError(int querySetId, String error) {
+    _batchErroredSetIds.add(querySetId);
     final tableNameMatch = _badTableErrorRegex.firstMatch(error);
     if (tableNameMatch == null) {
       SdkLogger.e('Subscription error: $error');
@@ -980,6 +989,7 @@ class SubscriptionManager {
     final querySetTables = _tablesToApply(serverRowsByTable, querySetId);
     _applyInitialRows(querySetTables, serverRowsByTable, querySetId, context);
     _appliedSetIds.add(querySetId);
+    _batchErroredSetIds.remove(querySetId);
     _failedQuerySets.clear(querySetId);
 
     _mutationSyncer?.markSnapshotsDirty(querySetTables);
@@ -1027,6 +1037,9 @@ class SubscriptionManager {
           reconnectInFlight: _reconnectInFlight,
           retainTags: _tagsForQuerySetTable(querySetId, tableName)?.allTags,
           claimsRow: _rowClaimFor(querySetId, tableName),
+          committedRowJsonFor: (primaryKey) => _optimisticState
+              .committedStateFor(tableName, primaryKey)
+              ?.rowJson,
           onProtectedKeyCommitted: (primaryKey, committedRowJson) =>
               _optimisticState.stashCommittedState(
                 tableName,
@@ -1297,14 +1310,20 @@ class SubscriptionManager {
     final numericRequestId = message.requestId;
     final reducerName = reducers.pendingReducerName(numericRequestId) ?? '';
     final uuidRequestId = reducers.getUuidForRequest(numericRequestId);
+    final lateUuid = uuidRequestId == null
+        ? reducers.lateUuidFor(numericRequestId)
+        : null;
+    if (lateUuid != null) reducers.forgetLateUuid(numericRequestId);
+    final lateSavedUuid = message.status is Committed ? lateUuid : null;
 
     final result = TransactionResult.fromReducerResult(
       message,
       reducerName: reducerName,
     );
 
-    final effectiveRequestId = uuidRequestId ?? numericRequestId.toString();
-    final isOurTransaction = uuidRequestId != null;
+    final effectiveRequestId =
+        uuidRequestId ?? lateSavedUuid ?? numericRequestId.toString();
+    final isOurTransaction = uuidRequestId != null || lateSavedUuid != null;
     final hasOptimistic = _optimisticState.hasOptimisticChange(
       effectiveRequestId,
     );
@@ -1331,6 +1350,9 @@ class SubscriptionManager {
         isCommitted,
         context,
       );
+    }
+    if (lateSavedUuid != null) {
+      _mutationSyncer?.markLateCommitted(lateSavedUuid);
     }
 
     reducers.completeRequest(numericRequestId, result);
@@ -1454,25 +1476,15 @@ class SubscriptionManager {
     final confirmedEntries = _optimisticState.confirmOptimisticChange(
       effectiveRequestId,
     );
-    for (final entry in confirmedEntries) {
-      final pk = entry.primaryKey;
-      if (pk == null || entry.type == OptimisticChangeType.insert) continue;
-      if (!_optimisticState
-          .optimisticPrimaryKeysForTable(entry.tableName)
-          .contains(pk)) {
-        continue;
-      }
-      _optimisticState.stashCommittedState(
-        entry.tableName,
-        pk,
-        entry.type == OptimisticChangeType.delete ? null : entry.newRowJson,
-      );
-    }
 
     final touchedKeysByTable = _applyReducerTables(
       message,
       context,
       reconcile: true,
+    );
+    _optimisticState.showReportedAfterConfirm(
+      effectiveRequestId,
+      touchedKeysByTable,
     );
 
     final tables = <String>{

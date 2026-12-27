@@ -14,8 +14,13 @@ class TaggedItem {
     return TaggedItem(
       id: json['id'] ?? 0,
       name: json['name'] ?? '',
-      tagIds: (json['tagIds'] ?? []).cast<int>().map((e) => Int64(e)).toList(),
-      labels: List<String>.from(json['labels'] ?? []),
+      tagIds: (json['tagIds'] ?? [])
+          .cast<int>()
+          .map<Int64>((e) => Int64(e))
+          .toList(),
+      labels: ((json['labels'] ?? <dynamic>[]) as List)
+          .map<String>((e) => e as String)
+          .toList(),
     );
   }
 

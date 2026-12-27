@@ -13,7 +13,7 @@ class OptionalItem {
   factory OptionalItem.fromJson(Map<String, dynamic> json) {
     return OptionalItem(
       id: json['id'] ?? 0,
-      nickname: json['nickname'],
+      nickname: json['nickname'] == null ? null : json['nickname'] as String,
       score: json['score'] == null ? null : Int64(json['score']),
       resolvedAt: json['resolvedAt'] == null ? null : Int64(json['resolvedAt']),
     );
@@ -50,8 +50,14 @@ class OptionalItem {
     return {
       'id': id,
       'nickname': nickname,
-      'score': score?.toInt(),
-      'resolvedAt': resolvedAt?.toInt(),
+      'score': switch (score) {
+        null => null,
+        final present0 => present0.toInt(),
+      },
+      'resolvedAt': switch (resolvedAt) {
+        null => null,
+        final present0 => present0.toInt(),
+      },
     };
   }
 

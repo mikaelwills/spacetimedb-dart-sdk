@@ -50,6 +50,7 @@ class MutationSyncer implements MutationHandler {
   static const Duration _maxRetryDelay = Duration(seconds: 60);
 
   final Map<String, int> _abortRecheckCount = {};
+  final Set<String> _lateCommitted = {};
   static const int _maxAbortRecheck = 3;
   bool _timedOutAwaitingRetry = false;
   final Set<String> _unreadableTables = {};
@@ -110,6 +111,42 @@ class MutationSyncer implements MutationHandler {
       'Rolling back optimistic changes for request $requestId due to timeout/failure',
     );
     markSnapshotsDirty(_optimisticState.rollbackOptimisticChanges(requestId));
+  }
+
+  void markLateCommitted(String requestId) {
+    _lateCommitted.add(requestId);
+    syncPendingMutations();
+  }
+
+  Future<void> _persistSavedTables(PendingMutation mutation) async {
+    final tables = {
+      for (final change
+          in mutation.optimisticChanges ?? const <OptimisticChange>[])
+        change.tableName,
+    };
+    if (tables.isEmpty) return;
+    await persistTableSnapshots(onlyTables: tables);
+  }
+
+  Future<_SyncStep> _settleLateSaved(PendingMutation mutation) async {
+    final requestId = mutation.requestId;
+    _lateCommitted.remove(requestId);
+    _abortRecheckCount.remove(requestId);
+    _optimisticState.clearConfirmedOverlay(requestId);
+    await _storage.dequeueMutation(requestId);
+    _decrementPendingCount();
+    _releaseConfirmedInserts(mutation);
+    await _persistSavedTables(mutation);
+    if (!_disposed) {
+      _mutationSyncResultController.add(
+        MutationSyncResult(
+          requestId: requestId,
+          reducerName: mutation.reducerName,
+          success: true,
+        ),
+      );
+    }
+    return _SyncStep.next;
   }
 
   Future<void> updatePendingCount() async {
@@ -444,9 +481,19 @@ class MutationSyncer implements MutationHandler {
     if (table == null || !table.decoder.supportsJsonSerialization) return;
     final stopwatch = Stopwatch()..start();
     final retained = _releaseOwnedRetainedInserts(tableName, table);
+    final absentKeys = _optimisticState.reportedAbsentPrimaryKeysForTable(
+      tableName,
+    );
+    final absentRows = <Map<String, dynamic>>[];
+    for (final pk in absentKeys) {
+      final row = table.find(pk);
+      final json = row == null ? null : table.decoder.toJson(row);
+      if (json != null) absentRows.add(json);
+    }
     final rows = table.toSerializable(
       excludeRows: [
         ..._optimisticState.optimisticPkInsertRowsForTable(tableName),
+        ...absentRows,
         ...retained,
       ],
       excludeRequestIds: _optimisticState
@@ -459,7 +506,10 @@ class MutationSyncer implements MutationHandler {
     var tagCount = 0;
     var tagsMs = 0;
     if (resolver != null && table.hasPrimaryKey) {
-      final tagRows = table.tagsToSerializable(resolver);
+      final tagRows = table.tagsToSerializable(
+        resolver,
+        excludePrimaryKeys: absentKeys.toSet(),
+      );
       tagsMs = stopwatch.elapsedMilliseconds - rowsMs - diskMs;
       tagCount = tagRows.length;
       final tagStart = stopwatch.elapsedMilliseconds;
@@ -596,10 +646,20 @@ class MutationSyncer implements MutationHandler {
                   ))) {
             return _TimeoutOutcome.undetectable;
           }
-          final current = table.getRow(pk);
-          if (current == null) return _TimeoutOutcome.undetectable;
-          final currentJson = table.decoder.toJson(current);
-          if (!_jsonEquals(currentJson, change.newRowJson)) {
+          final reported = _optimisticState.reportedStateFor(
+            change.tableName,
+            pk,
+          );
+          final Map<String, dynamic>? serverJson;
+          if (reported != null) {
+            serverJson = reported.rowJson;
+          } else {
+            final current = table.getRow(pk);
+            if (current == null) return _TimeoutOutcome.undetectable;
+            serverJson = table.decoder.toJson(current);
+          }
+          if (serverJson == null ||
+              !_jsonEquals(serverJson, change.newRowJson)) {
             allLanded = false;
           }
         case .delete:
@@ -841,6 +901,9 @@ class MutationSyncer implements MutationHandler {
     List<MutationSyncResult> cycleFailures,
   ) async {
     if (_disposed) return _SyncStep.stop;
+    if (_lateCommitted.contains(mutation.requestId)) {
+      return _settleLateSaved(mutation);
+    }
     if (_connection.state is! Connected) {
       SdkLogger.d('Connection lost during sync. Pausing queue.');
       return _SyncStep.pauseQueue;
@@ -952,6 +1015,9 @@ class MutationSyncer implements MutationHandler {
     SpacetimeDbReducerException e,
     List<MutationSyncResult> cycleFailures,
   ) async {
+    if (_lateCommitted.contains(mutation.requestId)) {
+      return _settleLateSaved(mutation);
+    }
     if (_resolveTimedOutMutation(mutation, overlayIsProof: true) ==
         _TimeoutOutcome.landed) {
       SdkLogger.w(
@@ -962,10 +1028,12 @@ class MutationSyncer implements MutationHandler {
       );
       _abortRecheckCount.remove(mutation.requestId);
       _optimisticState.confirmOptimisticChange(mutation.requestId);
+      _optimisticState.showReportedAfterConfirm(mutation.requestId, const {});
       _optimisticState.clearConfirmedOverlay(mutation.requestId);
       await _storage.dequeueMutation(mutation.requestId);
       _decrementPendingCount();
       _releaseConfirmedInserts(mutation);
+      await _persistSavedTables(mutation);
       if (!_disposed) {
         _mutationSyncResultController.add(
           MutationSyncResult(
@@ -1008,6 +1076,9 @@ class MutationSyncer implements MutationHandler {
     PendingMutation mutation,
     SpacetimeDbTimeoutException e,
   ) async {
+    if (_lateCommitted.contains(mutation.requestId)) {
+      return _settleLateSaved(mutation);
+    }
     final outcome = _resolveTimedOutMutation(mutation);
     switch (outcome) {
       case _TimeoutOutcome.landed:
@@ -1017,10 +1088,12 @@ class MutationSyncer implements MutationHandler {
         );
         _abortRecheckCount.remove(mutation.requestId);
         _optimisticState.confirmOptimisticChange(mutation.requestId);
+        _optimisticState.showReportedAfterConfirm(mutation.requestId, const {});
         _optimisticState.clearConfirmedOverlay(mutation.requestId);
         await _storage.dequeueMutation(mutation.requestId);
         _decrementPendingCount();
         _releaseConfirmedInserts(mutation);
+        await _persistSavedTables(mutation);
         if (!_disposed) {
           _mutationSyncResultController.add(
             MutationSyncResult(

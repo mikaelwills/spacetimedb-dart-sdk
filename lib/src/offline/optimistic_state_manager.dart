@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:spacetimedb_sdk/src/cache/client_cache.dart';
+import 'package:spacetimedb_sdk/src/events/event.dart';
 import 'package:spacetimedb_sdk/src/events/event_context.dart';
 import 'package:spacetimedb_sdk/src/events/transaction_batch.dart';
 import 'package:spacetimedb_sdk/src/utils/sdk_logger.dart';
@@ -23,8 +26,9 @@ class OptimisticEntry {
 
 class StashedCommit {
   final Map<String, dynamic>? rowJson;
+  final bool reported;
 
-  const StashedCommit(this.rowJson);
+  const StashedCommit(this.rowJson, {this.reported = false});
 }
 
 class ConfirmedRowFacts {
@@ -48,13 +52,19 @@ class ConfirmedRowFacts {
 class OptimisticStateManager {
   final ClientCache _cache;
   final Map<String, List<OptimisticEntry>> _entries = {};
-  final Map<String, Map<dynamic, StashedCommit>> _committedStash = {};
-  final Map<String, Map<dynamic, StashedCommit>> _committedBase = {};
+  final Map<String, Map<dynamic, StashedCommit>> _committed = {};
+  final Map<String, Map<String, Map<dynamic, StashedCommit>>> _takenReported =
+      {};
   final Map<String, Map<String, Set<dynamic>>> _confirmedOverlayKeys = {};
   final Map<String, Map<dynamic, Map<String, dynamic>>> _retainedUnowned = {};
   final Set<String> _durablyQueuedRequestIds = {};
 
-  OptimisticStateManager(this._cache);
+  OptimisticStateManager(
+    this._cache, {
+    bool Function(int querySetId)? isQuerySetOpen,
+  }) : _isQuerySetOpen = isQuerySetOpen ?? ((_) => true);
+
+  final bool Function(int querySetId) _isQuerySetOpen;
 
   void markRequestDurablyQueued(String requestId) {
     _durablyQueuedRequestIds.add(requestId);
@@ -85,9 +95,13 @@ class OptimisticStateManager {
 
   bool hasOptimisticChange(String requestId) => _entries.containsKey(requestId);
 
+  StashedCommit? reportedStateFor(String tableName, dynamic primaryKey) {
+    final version = _committed[tableName]?[primaryKey];
+    return version != null && version.reported ? version : null;
+  }
+
   StashedCommit? committedStateFor(String tableName, dynamic primaryKey) {
-    return _committedStash[tableName]?[primaryKey] ??
-        _committedBase[tableName]?[primaryKey];
+    return _committed[tableName]?[primaryKey];
   }
 
   Set<dynamic> optimisticPrimaryKeysForTable(String tableName) {
@@ -100,6 +114,18 @@ class OptimisticStateManager {
       }
     }
     return keys;
+  }
+
+  List<dynamic> reportedAbsentPrimaryKeysForTable(String tableName) {
+    final stashed = _committed[tableName];
+    if (stashed == null) return const [];
+    return [
+      for (final entry in stashed.entries)
+        if (entry.value.reported &&
+            entry.value.rowJson == null &&
+            _isKeyStillOptimistic(tableName, entry.key))
+          entry.key,
+    ];
   }
 
   List<Map<String, dynamic>> optimisticPkInsertRowsForTable(String tableName) {
@@ -243,9 +269,52 @@ class OptimisticStateManager {
           entry.primaryKey,
         );
       }
+      if (entry.primaryKey != null &&
+          _isKeyStillOptimistic(entry.tableName, entry.primaryKey) &&
+          !(_committed[entry.tableName]?[entry.primaryKey]?.reported ??
+              false)) {
+        (_committed[entry.tableName] ??= {})[entry.primaryKey] = StashedCommit(
+          entry.type == OptimisticChangeType.delete ? null : entry.newRowJson,
+        );
+      }
+      final pk = entry.primaryKey;
+      if (pk != null && !_isKeyStillOptimistic(entry.tableName, pk)) {
+        final reported = reportedStateFor(entry.tableName, pk);
+        if (reported != null) {
+          ((_takenReported[requestId] ??= {})[entry.tableName] ??= {})[pk] =
+              reported;
+        }
+      }
       _releaseStashIfNoLongerOptimistic(entry.tableName, entry.primaryKey);
     }
     return entries;
+  }
+
+  void showReportedAfterConfirm(
+    String requestId,
+    Map<String, Set<dynamic>> touchedKeysByTable,
+  ) {
+    final taken = _takenReported.remove(requestId);
+    if (taken == null) return;
+    for (final tableEntry in taken.entries) {
+      final table = _cache.getTableByName(tableEntry.key);
+      if (table == null) continue;
+      for (final keyEntry in tableEntry.value.entries) {
+        final pk = keyEntry.key;
+        if (touchedKeysByTable[tableEntry.key]?.contains(pk) ?? false) continue;
+        if (_isKeyStillOptimistic(tableEntry.key, pk)) continue;
+        if (!table.liveOwnedKeys(pk).any((id) => _isQuerySetOpen(id as int))) {
+          continue;
+        }
+        final reported = keyEntry.value;
+        if (reported.rowJson == null) {
+          table.deleteRow(pk);
+        } else {
+          final row = table.rowFromJson(reported.rowJson!);
+          if (row != null) table.insertRow(row);
+        }
+      }
+    }
   }
 
   Set<String> settleConfirmedInserts(
@@ -337,8 +406,9 @@ class OptimisticStateManager {
     Map<String, dynamic>? committedRowJson,
   ) {
     if (primaryKey == null) return;
-    (_committedStash[tableName] ??= {})[primaryKey] = StashedCommit(
+    (_committed[tableName] ??= {})[primaryKey] = StashedCommit(
       committedRowJson,
+      reported: true,
     );
   }
 
@@ -370,15 +440,10 @@ class OptimisticStateManager {
   void _releaseStashIfNoLongerOptimistic(String tableName, dynamic primaryKey) {
     if (primaryKey == null) return;
     if (_isKeyStillOptimistic(tableName, primaryKey)) return;
-    final tableStash = _committedStash[tableName];
-    if (tableStash != null) {
-      tableStash.remove(primaryKey);
-      if (tableStash.isEmpty) _committedStash.remove(tableName);
-    }
-    final tableBase = _committedBase[tableName];
-    if (tableBase != null) {
-      tableBase.remove(primaryKey);
-      if (tableBase.isEmpty) _committedBase.remove(tableName);
+    final tableCommitted = _committed[tableName];
+    if (tableCommitted != null) {
+      tableCommitted.remove(primaryKey);
+      if (tableCommitted.isEmpty) _committed.remove(tableName);
     }
   }
 
@@ -388,7 +453,7 @@ class OptimisticStateManager {
     Map<String, dynamic>? rowJson,
   ) {
     if (primaryKey == null) return;
-    (_committedBase[tableName] ??= {}).putIfAbsent(
+    (_committed[tableName] ??= {}).putIfAbsent(
       primaryKey,
       () => StashedCommit(rowJson),
     );
@@ -396,7 +461,7 @@ class OptimisticStateManager {
 
   StashedCommit? _committedBaseFor(String tableName, dynamic primaryKey) {
     if (primaryKey == null) return null;
-    return _committedBase[tableName]?[primaryKey];
+    return _committed[tableName]?[primaryKey];
   }
 
   void _restoreCommittedBase(dynamic table, OptimisticEntry entry) {
@@ -415,18 +480,75 @@ class OptimisticStateManager {
     }
   }
 
+  OptimisticEntry? _newestEntryFor(String tableName, dynamic primaryKey) {
+    if (primaryKey == null) return null;
+    OptimisticEntry? newest;
+    for (final entries in _entries.values) {
+      for (final entry in entries) {
+        if (entry.tableName == tableName && entry.primaryKey == primaryKey) {
+          newest = entry;
+        }
+      }
+    }
+    return newest;
+  }
+
+  void _showSurvivingOverlay(dynamic table, OptimisticEntry newest) {
+    final primaryKey = newest.primaryKey;
+    if (newest.type == OptimisticChangeType.delete) {
+      if (table.find(primaryKey) != null) table.deleteRow(primaryKey);
+      return;
+    }
+    final json = newest.newRowJson;
+    if (json == null) return;
+    final row = table.rowFromJson(json);
+    if (row == null) return;
+    final current = table.find(primaryKey);
+    if (current != null &&
+        jsonEncode(table.decoder.toJson(current)) == jsonEncode(json)) {
+      return;
+    }
+    table.updateRow(row);
+  }
+
+  void _emitIfShownChanged(dynamic table, dynamic before, dynamic after) {
+    if (before == null && after == null) return;
+    final TableEventSpec? spec;
+    if (before == null) {
+      spec = TableEventSpec.insert(after);
+    } else if (after == null) {
+      spec = TableEventSpec.delete(before);
+    } else {
+      final sameJson =
+          jsonEncode(table.decoder.toJson(before)) ==
+          jsonEncode(table.decoder.toJson(after));
+      spec = sameJson ? null : TableEventSpec.update(before, after);
+    }
+    if (spec == null) return;
+    table.emitBatch([
+      spec,
+    ], EventContext(myConnectionId: null, event: UnknownTransactionEvent()));
+  }
+
   void _rollbackEntry(OptimisticEntry entry, String requestId) {
     final table = _cache.getTableByName(entry.tableName);
     if (table == null) return;
 
-    final tableStash = _committedStash[entry.tableName];
-    final hasStash =
-        entry.primaryKey != null &&
-        tableStash != null &&
-        tableStash.containsKey(entry.primaryKey);
+    final survivor = _newestEntryFor(entry.tableName, entry.primaryKey);
+    final rollsBackUncommittedInsert =
+        entry.type == OptimisticChangeType.insert &&
+        committedStateFor(entry.tableName, entry.primaryKey)?.rowJson == null;
+    if (survivor != null && !rollsBackUncommittedInsert) {
+      _showSurvivingOverlay(table, survivor);
+      return;
+    }
 
-    if (hasStash) {
-      final stashed = tableStash[entry.primaryKey]!;
+    final reportedVersion = entry.primaryKey == null
+        ? null
+        : reportedStateFor(entry.tableName, entry.primaryKey);
+    if (reportedVersion != null) {
+      final stashed = reportedVersion;
+      final before = table.find(entry.primaryKey);
       if (stashed.rowJson == null) {
         table.deleteRow(entry.primaryKey);
       } else {
@@ -441,6 +563,7 @@ class OptimisticStateManager {
         entry.primaryKey,
         rolledBackUncommittedInsert: stashed.rowJson == null,
       );
+      _emitIfShownChanged(table, before, table.find(entry.primaryKey));
       return;
     }
 
