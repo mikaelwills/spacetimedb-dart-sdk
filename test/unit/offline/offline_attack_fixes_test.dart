@@ -19,8 +19,11 @@ Future<void> _settle() async {
   }
 }
 
-Future<void> _waitUntil(Future<bool> Function() condition) async {
-  for (var i = 0; i < 300; i++) {
+Future<void> _waitUntil(
+  Future<bool> Function() condition, {
+  int attempts = 300,
+}) async {
+  for (var i = 0; i < attempts; i++) {
     if (await condition()) return;
     await Future<void>.delayed(_shortWait);
   }
@@ -698,11 +701,17 @@ void main() {
         third.simulateIncoming(
           _reducerFailed(requestId: resent, message: 'no'),
         );
-        await _waitUntil(
-          () async =>
-              (await (await _openStorage(dir)).getPendingMutations()).isEmpty,
-        );
-        await _settle();
+        await _waitUntil(() async {
+          final pending = await (await _openStorage(dir)).getPendingMutations();
+          if (pending.isNotEmpty) return false;
+          if (sessionThree.cache.getTableByName('folder')!.find('/a/x') !=
+              null) {
+            return false;
+          }
+          final snapshot = await (await _openStorage(dir))
+              .loadTableSnapshot('folder');
+          return !(snapshot?.any((row) => row['path'] == '/a/x') ?? false);
+        });
 
         expect(
           sessionThree.cache.getTableByName('folder')!.find('/a/x'),
@@ -788,11 +797,17 @@ void main() {
         third.simulateIncoming(
           _reducerFailed(requestId: resent, message: 'no'),
         );
-        await _waitUntil(
-          () async =>
-              (await (await _openStorage(dir)).getPendingMutations()).isEmpty,
-        );
-        await _settle();
+        await _waitUntil(() async {
+          final pending = await (await _openStorage(dir)).getPendingMutations();
+          if (pending.isNotEmpty) return false;
+          if (sessionThree.cache.getTableByName('folder')!.find('/a/x') !=
+              null) {
+            return false;
+          }
+          final snapshot = await (await _openStorage(dir))
+              .loadTableSnapshot('folder');
+          return !(snapshot?.any((row) => row['path'] == '/a/x') ?? false);
+        });
 
         expect(
           sessionThree.cache.getTableByName('folder')!.find('/a/x'),
@@ -940,7 +955,10 @@ void main() {
             inserts: [_folder('/a/new', 'fresh')],
           ),
         );
-        await _settle();
+        await _waitUntil(
+          () async =>
+              manager.cache.getTableByName('folder')!.find('/a/new') == null,
+        );
 
         expect(manager.cache.getTableByName('folder')!.find('/a/new'), isNull);
         await manager.dispose();
@@ -1267,6 +1285,7 @@ void main() {
 
         final second = _connected();
         final sessionTwo = _manager(second, await _openStorage(dir));
+        final reader = await _openStorage(dir);
         await sessionTwo.loadFromOfflineCache();
         unawaited(sessionTwo.syncPendingMutations());
         final sent = await _sendAfter(second, 0);
@@ -1279,13 +1298,15 @@ void main() {
                   tableName: 'folder',
                 ),
         );
-        await _waitUntil(
-          () async =>
-              (await (await _openStorage(dir)).getPendingMutations()).isEmpty,
-        );
-        await Future<void>.delayed(const Duration(milliseconds: 2500));
-        final onDiskAfterConfirm = await (await _openStorage(dir))
-            .loadTableSnapshot('folder');
+        await _waitUntil(() async => sessionTwo.syncState.pendingCount == 0);
+        await _waitUntil(() async {
+          final snapshot = await reader.loadTableSnapshot('folder');
+          return snapshot?.any(
+                (row) => row['path'] == '/a/x' && row['name'] == 'e1',
+              ) ??
+              false;
+        }, attempts: 1500);
+        final onDiskAfterConfirm = await reader.loadTableSnapshot('folder');
         expect(
           onDiskAfterConfirm?.firstWhere(
             (row) => row['path'] == '/a/x',
@@ -1336,6 +1357,7 @@ void main() {
 
         final second = _connected();
         final sessionTwo = _manager(second, await _openStorage(dir));
+        final reader = await _openStorage(dir);
         await sessionTwo.loadFromOfflineCache();
         unawaited(sessionTwo.syncPendingMutations());
         final sent = await _sendAfter(second, 0);
@@ -1348,13 +1370,9 @@ void main() {
                   tableName: 'folder',
                 ),
         );
-        await _waitUntil(
-          () async =>
-              (await (await _openStorage(dir)).getPendingMutations()).isEmpty,
-        );
+        await _waitUntil(() async => sessionTwo.syncState.pendingCount == 0);
         await Future<void>.delayed(const Duration(milliseconds: 2500));
-        final onDiskAfterConfirm = await (await _openStorage(dir))
-            .loadTableSnapshot('folder');
+        final onDiskAfterConfirm = await reader.loadTableSnapshot('folder');
         expect(
           onDiskAfterConfirm?.map((row) => row['path']) ?? const [],
           isNot(contains('/a/x')),

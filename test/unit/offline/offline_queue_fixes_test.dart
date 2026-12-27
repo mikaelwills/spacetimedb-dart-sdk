@@ -5,15 +5,7 @@ import 'dart:typed_data';
 import 'package:test/test.dart';
 import 'package:spacetimedb_sdk/codegen.dart';
 import 'package:spacetimedb_sdk/protocol.dart';
-import 'package:spacetimedb_sdk/src/cache/client_cache.dart';
 import 'package:spacetimedb_sdk/src/connection/spacetimedb_connection.dart';
-import 'package:spacetimedb_sdk/src/offline/impl/json_file_storage.dart';
-import 'package:spacetimedb_sdk/src/offline/mutation_syncer.dart';
-import 'package:spacetimedb_sdk/src/offline/offline_storage.dart';
-import 'package:spacetimedb_sdk/src/offline/optimistic_state_manager.dart';
-import 'package:spacetimedb_sdk/src/offline/pending_mutation.dart';
-import 'package:spacetimedb_sdk/src/subscription/subscription_manager.dart';
-import 'package:spacetimedb_sdk/src/utils/sdk_logger.dart';
 
 import '../../generated/folder.dart';
 import '../../helpers/reconnect_replay.dart';
@@ -528,6 +520,7 @@ void main() {
 
       await Future<void>.delayed(const Duration(milliseconds: 300));
       final beforeResend = connection.sentMessages.length;
+      manager.reducers.defaultTimeout = const Duration(seconds: 10);
       unawaited(manager.syncPendingMutations());
       await _waitUntil(
         () async => connection.sentMessages.length > beforeResend,
@@ -549,6 +542,63 @@ void main() {
         equals('n'),
       );
       expect(await storage.getPendingMutations(), isEmpty);
+      await manager.dispose();
+    });
+
+    test('a new folder whose insert and whose resend both time out, then the '
+        'late commit of the insert and the rejection of the resend: the new '
+        'folder is still shown and leaves the queue', () async {
+      final connection = MockConnection();
+      connection.mockState = const Connected();
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
+      manager.reducers.defaultTimeout = const Duration(milliseconds: 100);
+
+      final subscribeA = manager.subscribe([
+        "SELECT * FROM folder WHERE path LIKE '/a/%'",
+      ]);
+      connection.simulateIncoming(
+        _subscribeApplied(requestId: 0, querySetId: 1),
+      );
+      await subscribeA.timeout(const Duration(seconds: 2));
+
+      unawaited(
+        manager.reducers
+            .call(
+              'create_folder',
+              Uint8List(0),
+              optimisticChanges: [
+                OptimisticChange.insert(
+                  'folder',
+                  _folder('/a/new', 'n').toJson(),
+                ),
+              ],
+            )
+            .then<void>((_) {}, onError: (Object _) {}),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final firstRequestId = connection.getLastSentRequestId();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      unawaited(manager.syncPendingMutations());
+      await _waitUntil(() async => connection.sentMessages.length > 1);
+      final resendId = connection.getLastSentRequestId();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      connection.simulateIncoming(
+        _reducerCommittedNoQuerySets(requestId: firstRequestId),
+      );
+      connection.simulateIncoming(
+        _reducerFailed(requestId: resendId, message: 'no'),
+      );
+      await _waitUntil(
+        () async => (await storage.getPendingMutations()).isEmpty,
+      );
+
+      expect(
+        manager.cache.getTableByName('folder')!.find('/a/new')?.name,
+        equals('n'),
+      );
       await manager.dispose();
     });
   });

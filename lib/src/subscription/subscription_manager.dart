@@ -403,6 +403,10 @@ class SubscriptionManager {
     return _mutationSyncer?.snapshotForHandover() ?? {};
   }
 
+  Set<String> unreadableTablesForHandover() {
+    return _mutationSyncer?.unreadableTablesForHandover() ?? {};
+  }
+
   // --- Lifecycle ---
 
   Future<void> dispose() async {

@@ -505,6 +505,8 @@ class MutationSyncer implements MutationHandler {
     );
   }
 
+  Set<String> unreadableTablesForHandover() => Set.of(_unreadableTables);
+
   Map<String, List<Map<String, dynamic>>> snapshotForHandover() {
     final out = <String, List<Map<String, dynamic>>>{};
     final resolver = querySetTagResolver;

@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:spacetimedb_sdk/codegen.dart';
 import 'package:spacetimedb_sdk/protocol.dart';
 import 'package:spacetimedb_sdk/src/subscription/query_set_tags.dart';
-import 'package:spacetimedb_sdk/src/subscription/subscription_manager.dart';
 
 class _StringDecoder extends RowDecoder<String> {
   @override
