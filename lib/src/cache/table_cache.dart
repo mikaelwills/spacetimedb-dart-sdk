@@ -643,6 +643,10 @@ class TableCache<T> {
     return hasPrimaryKey ? _rowsByPrimaryKey.values : _rows.map((e) => e.row);
   }
 
+  Iterable<Map<String, dynamic>?> rowJsons() => [
+    for (final row in iter()) decoder.toJson(row),
+  ];
+
   @internal
   Set<dynamic> get primaryKeys =>
       hasPrimaryKey ? _rowsByPrimaryKey.keys.toSet() : const {};
