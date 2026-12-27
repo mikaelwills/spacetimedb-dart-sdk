@@ -35,10 +35,14 @@ Future<int> _sendAfter(MockConnection connection, int countBefore) async {
   return connection.getSentRequestId(connection.sentMessages.length - 1);
 }
 
-void _writeFolderRowList(BsatnEncoder encoder, List<Folder> folders) {
+void _writeFolderRowList(BsatnEncoder encoder, List<Object> folders) {
   final encodedRows = folders.map((folder) {
     final rowEncoder = BsatnEncoder();
-    folder.encodeBsatn(rowEncoder);
+    if (folder is Folder) {
+      folder.encodeBsatn(rowEncoder);
+    } else {
+      (folder as Note).encodeBsatn(rowEncoder);
+    }
     return rowEncoder.toBytes();
   }).toList();
 
@@ -68,7 +72,7 @@ void _writeFolderRowList(BsatnEncoder encoder, List<Folder> folders) {
 Uint8List _subscribeApplied({
   required int requestId,
   required int querySetId,
-  Map<String, List<Folder>> rowsByTable = const {},
+  Map<String, List<Object>> rowsByTable = const {},
 }) {
   final encoder = BsatnEncoder();
   encoder.writeU8(0);
@@ -119,6 +123,38 @@ Uint8List _reducerCommitted({
   _writeFolderRowList(encoder, const []);
   return encoder.toBytes();
 }
+
+Uint8List _reducerCommittedDeleting({
+  required int requestId,
+  required int querySetId,
+  required String tableName,
+  required List<Object> deletes,
+}) {
+  final encoder = BsatnEncoder();
+  encoder.writeU8(0);
+  encoder.writeU8(6);
+  encoder.writeU32(requestId);
+  encoder.writeU64(Int64(0));
+  encoder.writeU8(0);
+  encoder.writeU32(0);
+  encoder.writeU32(1);
+  encoder.writeU32(querySetId);
+  encoder.writeU32(1);
+  encoder.writeString(tableName);
+  encoder.writeU32(1);
+  encoder.writeU8(0);
+  _writeFolderRowList(encoder, const []);
+  _writeFolderRowList(encoder, deletes);
+  return encoder.toBytes();
+}
+
+Note _note(int id, String content) => Note(
+  id: id,
+  title: 't$id',
+  content: content,
+  timestamp: Int64(0),
+  status: const NoteStatusDraft(),
+);
 
 Uint8List _reducerCommittedNoQuerySets({required int requestId}) {
   final encoder = BsatnEncoder();
@@ -492,6 +528,7 @@ void main() {
       );
       await subscribed.timeout(const Duration(seconds: 2));
 
+      final sentBeforeCall = connection.sentMessages.length;
       unawaited(
         manager.reducers.call(
           'create_folder',
@@ -504,7 +541,13 @@ void main() {
           ],
         ),
       );
-      await _settle();
+      await _waitUntil(
+        () async =>
+            manager.cache.getTableByName('folder')!.find('/a/guess') != null,
+      );
+      await _waitUntil(
+        () async => connection.sentMessages.length > sentBeforeCall,
+      );
       final requestId = connection.getLastSentRequestId();
       expect(
         manager.cache.getTableByName('folder')!.find('/a/guess'),
@@ -518,7 +561,10 @@ void main() {
           tableName: 'other',
         ),
       );
-      await _settle();
+      await _waitUntil(
+        () async =>
+            manager.cache.getTableByName('folder')!.find('/a/guess') == null,
+      );
 
       expect(manager.cache.getTableByName('folder')!.find('/a/guess'), isNull);
       await manager.dispose();
@@ -570,7 +616,12 @@ void main() {
       await _waitUntil(
         () async => (await storage.getPendingMutations()).isEmpty,
       );
-      await _settle();
+      await _waitUntil(() async {
+        final onDisk = await storage.loadTableSnapshot('folder');
+        return manager.cache.getTableByName('folder')!.find('/a/guess') ==
+                null &&
+            !(onDisk?.any((row) => row['path'] == '/a/guess') ?? false);
+      });
 
       expect(manager.cache.getTableByName('folder')!.find('/a/guess'), isNull);
       final onDisk = await storage.loadTableSnapshot('folder');
@@ -819,6 +870,98 @@ void main() {
           onDisk?.map((row) => row['path']) ?? const [],
           isNot(contains('/a/x')),
         );
+        await sessionThree.dispose();
+      },
+      timeout: const Timeout(Duration(seconds: 30)),
+    );
+  });
+
+  group('folder delete under a waiting note edit', () {
+    test(
+      'D1: a note removed by a folder delete the server applied stays gone when '
+      'its waiting edit is refused, after a reconnect and an offline restart',
+      () async {
+        final first = _connected();
+        final sessionOne = _manager(first, await _openStorage(dir));
+        final subscribed = sessionOne.subscribe(['SELECT * FROM note']);
+        first.simulateIncoming(
+          _subscribeApplied(
+            requestId: 0,
+            querySetId: 1,
+            rowsByTable: {
+              'note': [_note(1, 'old')],
+            },
+          ),
+        );
+        await subscribed.timeout(const Duration(seconds: 2));
+        unawaited(
+          sessionOne.reducers.call(
+            'edit_note',
+            Uint8List(0),
+            optimisticChanges: [
+              OptimisticChange.update(
+                'note',
+                _note(1, 'old').toJson(),
+                _note(1, 'edited').toJson(),
+              ),
+            ],
+          ),
+        );
+        await _settle();
+        await sessionOne.dispose();
+
+        final second = _connected();
+        final sessionTwo = _manager(second, await _openStorage(dir));
+        await sessionTwo.loadFromOfflineCache();
+        final resubscribed = sessionTwo.subscribe(['SELECT * FROM note']);
+        second.simulateIncoming(
+          _subscribeApplied(
+            requestId: 0,
+            querySetId: 1,
+            rowsByTable: {
+              'note': [_note(1, 'old')],
+            },
+          ),
+        );
+        await resubscribed.timeout(const Duration(seconds: 2));
+        await _settle();
+        second.simulateIncoming(
+          _reducerCommittedDeleting(
+            requestId: 777,
+            querySetId: 1,
+            tableName: 'note',
+            deletes: [_note(1, 'old')],
+          ),
+        );
+        await _settle();
+        unawaited(sessionTwo.syncPendingMutations());
+        final editSent = await _sendAfter(second, 1);
+        second.simulateIncoming(
+          _reducerFailed(requestId: editSent, message: 'no'),
+        );
+        await _settle();
+
+        expect(sessionTwo.cache.getTableByName('note')!.find(1), isNull);
+        await sessionTwo.dispose();
+
+        final third = _connected();
+        final sessionThree = _manager(third, await _openStorage(dir));
+        await sessionThree.loadFromOfflineCache();
+        final thirdSubscribed = sessionThree.subscribe(['SELECT * FROM note']);
+        third.simulateIncoming(
+          _subscribeApplied(
+            requestId: 0,
+            querySetId: 1,
+            rowsByTable: {'note': const []},
+          ),
+        );
+        await thirdSubscribed.timeout(const Duration(seconds: 2));
+        await _settle();
+
+        expect(sessionThree.cache.getTableByName('note')!.find(1), isNull);
+        final onDisk = await (await _openStorage(dir))
+            .loadTableSnapshot('note');
+        expect(onDisk?.map((row) => row['id']) ?? const [], isNot(contains(1)));
         await sessionThree.dispose();
       },
       timeout: const Timeout(Duration(seconds: 30)),
@@ -1371,7 +1514,10 @@ void main() {
                 ),
         );
         await _waitUntil(() async => sessionTwo.syncState.pendingCount == 0);
-        await Future<void>.delayed(const Duration(milliseconds: 2500));
+        await _waitUntil(() async {
+          final snapshot = await reader.loadTableSnapshot('folder');
+          return !(snapshot?.any((row) => row['path'] == '/a/x') ?? false);
+        }, attempts: 1500);
         final onDiskAfterConfirm = await reader.loadTableSnapshot('folder');
         expect(
           onDiskAfterConfirm?.map((row) => row['path']) ?? const [],

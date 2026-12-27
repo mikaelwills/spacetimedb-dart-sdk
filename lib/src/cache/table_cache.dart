@@ -331,7 +331,7 @@ class TableCache<T> {
       inserts,
       protectedKeys: protectedKeys,
       reconcile: reconnectInFlight,
-      sameRow: _sameContent,
+      sameRow: sameContent,
       onProtectedKeyCommitted: onProtectedKeyCommitted,
     );
 
@@ -544,6 +544,15 @@ class TableCache<T> {
   Set<dynamic> ownedKeys(dynamic primaryKey) =>
       (_rowOwners[primaryKey] ?? _previousOwners[primaryKey])?.toSet() ??
       const {};
+
+  @internal
+  void holdRowForSets(dynamic primaryKey, Set<int> querySetIds) {
+    if (querySetIds.isEmpty) return;
+    final owners = _previousOwners.putIfAbsent(primaryKey, RowOwners.new);
+    for (final id in querySetIds) {
+      owners.add(id);
+    }
+  }
 
   @internal
   Set<dynamic> liveOwnedKeys(dynamic primaryKey) =>
@@ -1108,7 +1117,8 @@ class TableCache<T> {
     return true;
   }
 
-  bool _sameContent(T a, T b) {
+  @internal
+  bool sameContent(T a, T b) {
     if (a == b) return true;
     final aJson = decoder.toJson(a);
     if (aJson == null) return false;

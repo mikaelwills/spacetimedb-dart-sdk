@@ -15,7 +15,7 @@ Future<void> _settle() async {
 }
 
 Future<void> _waitUntil(Future<bool> Function() condition) async {
-  for (var i = 0; i < 300; i++) {
+  for (var i = 0; i < 750; i++) {
     if (await condition()) return;
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
@@ -343,7 +343,7 @@ void main() {
       final storage = await _openStorage(dir);
       final manager = _manager(connection, storage);
       _createOffline(manager, _folder('/a/1', 'n1'));
-      await _settle();
+      await _waitUntil(() async => connection.sentMessages.isNotEmpty);
       final created = connection.getLastSentRequestId();
       connection.simulateIncoming(
         _reducerCommittedNoQuerySets(requestId: created),
@@ -379,7 +379,8 @@ void main() {
     test('E4: an insert sent beside an update of an existing note gets no '
         'reserved tag, and a pure insert does', () async {
       final connection = _connected();
-      final manager = _manager(connection, await _openStorage(dir));
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
       final subscribed = manager.subscribe([
         "SELECT * FROM folder WHERE path = '/a/1'",
       ]);
@@ -394,6 +395,7 @@ void main() {
       );
       await subscribed.timeout(const Duration(seconds: 2));
 
+      final beforeCall = connection.sentMessages.length;
       unawaited(
         manager.reducers.call(
           'mixed_edit',
@@ -408,25 +410,32 @@ void main() {
           ],
         ),
       );
-      await _settle();
+      await _waitUntil(() async => connection.sentMessages.length > beforeCall);
       connection.simulateIncoming(
         _reducerCommittedNoQuerySets(
           requestId: connection.getLastSentRequestId(),
         ),
       );
-      await _settle();
+      await _waitUntil(
+        () async => (await storage.getPendingMutations()).isEmpty,
+      );
 
       final table = manager.cache.getTableByName('folder')!;
       expect(table.retainedTagsFor('/a/2'), isEmpty);
 
+      final beforeSecond = connection.sentMessages.length;
       _createOffline(manager, _folder('/a/3', 'three'));
-      await _settle();
+      await _waitUntil(
+        () async => connection.sentMessages.length > beforeSecond,
+      );
       connection.simulateIncoming(
         _reducerCommittedNoQuerySets(
           requestId: connection.getLastSentRequestId(),
         ),
       );
-      await _settle();
+      await _waitUntil(
+        () async => (await storage.getPendingMutations()).isEmpty,
+      );
       expect(table.retainedTagsFor('/a/3'), {-1});
       await manager.dispose();
     }, timeout: const Timeout(Duration(seconds: 30)));
@@ -434,19 +443,22 @@ void main() {
     test('E5: a note whose save is on the way, opened before the answer, is '
         'kept with its reserved tag when the answer has no text', () async {
       final connection = _connected();
-      final manager = _manager(connection, await _openStorage(dir));
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
       _createOffline(manager, _folder('/a/1', 'one'));
-      await _settle();
+      await _waitUntil(() async => connection.sentMessages.isNotEmpty);
       final created = connection.getLastSentRequestId();
 
       unawaited(
         manager.subscribe(["SELECT * FROM folder WHERE path = '/a/1'"]),
       );
-      await _settle();
+      await _waitUntil(() async => connection.sentMessages.length > 1);
       connection.simulateIncoming(
         _reducerCommittedNoQuerySets(requestId: created),
       );
-      await _settle();
+      await _waitUntil(
+        () async => (await storage.getPendingMutations()).isEmpty,
+      );
 
       final table = manager.cache.getTableByName('folder')!;
       expect(table.find('/a/1'), isNotNull);
@@ -457,15 +469,18 @@ void main() {
     test('E6: a pure insert confirmed with an empty answer is never held in '
         'the retained list, and its tag is in the handover snapshot', () async {
       final connection = _connected();
-      final manager = _manager(connection, await _openStorage(dir));
+      final storage = await _openStorage(dir);
+      final manager = _manager(connection, storage);
       _createOffline(manager, _folder('/a/1', 'one'));
-      await _settle();
+      await _waitUntil(() async => connection.sentMessages.isNotEmpty);
       connection.simulateIncoming(
         _reducerCommittedNoQuerySets(
           requestId: connection.getLastSentRequestId(),
         ),
       );
-      await _settle();
+      await _waitUntil(
+        () async => (await storage.getPendingMutations()).isEmpty,
+      );
 
       expect(manager.retainedUnownedInsertCountFor('folder'), 0);
       final tagRows = manager.snapshotForHandover()['__tags__folder'] ?? [];

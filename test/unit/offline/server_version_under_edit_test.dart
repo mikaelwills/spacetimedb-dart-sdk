@@ -473,8 +473,9 @@ void main() {
   );
 
   test(
-    'confirmed after the server reported the note gone: the confirmed text is '
-    'shown and no longer left out of the offline copy',
+    'reported-gone confirm (D2): a note the server reported deleted leaves the '
+    'list when its edit is confirmed with no rows, and is no longer left out '
+    'of the offline copy',
     () {
       table.applySnapshot(_rows([_note(1, 'old')]), _ctx, querySetId: 1);
       manager.applyOptimisticChanges('A', [_update(1, 'old', 'a')]);
@@ -492,8 +493,62 @@ void main() {
       manager.confirmOptimisticChange('A');
       manager.showReportedAfterConfirm('A', const {});
 
-      expect(table.find(1)?.content, 'a');
+      expect(table.find(1), isNull);
       expect(manager.reportedAbsentPrimaryKeysForTable('note'), isEmpty);
+    },
+  );
+
+  test('open note after a merged save (D3): the merged text is shown with an '
+      'update event when the edit is confirmed with no rows', () async {
+    table.applySnapshot(_rows([_note(1, 'old')]), _ctx, querySetId: 1);
+    manager.applyOptimisticChanges('A', [_update(1, 'old', 'local')]);
+    table.applyServerDelta(
+      _rows([_note(1, 'old')]),
+      _rows([_note(1, 'merged')]),
+      _ctx,
+      querySetId: 1,
+      protectedKeys: manager.optimisticPrimaryKeysForTable('note'),
+      reconcile: true,
+      onProtectedKeyCommitted: (pk, json) =>
+          manager.stashCommittedState('note', pk, json),
+    );
+    final updates = <Object>[];
+    final subscription = table.onUpdate.listen(updates.add);
+
+    manager.confirmOptimisticChange('A');
+    manager.showReportedAfterConfirm('A', const {});
+    await Future<void>.delayed(Duration.zero);
+    await subscription.cancel();
+
+    expect(table.find(1)?.content, 'merged');
+    expect(updates, isNotEmpty);
+  });
+
+  test(
+    'snapshot half of F12 (D4): a second snapshot of a set that answered with '
+    'the note, without it, leaves that set holding nothing',
+    () {
+      table.applySnapshot(_rows([_note(1, 'x')]), _ctx, querySetId: 1);
+      table.applySnapshot(_rows([_note(1, 'x')]), _ctx, querySetId: 2);
+      table.beginReconnectGeneration();
+      table.applySnapshot(
+        _rows([_note(1, 'x')]),
+        _ctx,
+        querySetId: 2,
+        reconnectInFlight: true,
+      );
+      table.applySnapshot(
+        _rows([]),
+        _ctx,
+        querySetId: 2,
+        reconnectInFlight: true,
+      );
+      table.finalizeReconnectGeneration(
+        carryWhere: (owners) => owners.contains(2),
+        context: _ctx,
+      );
+
+      expect(table.find(1), isNull);
     },
   );
 

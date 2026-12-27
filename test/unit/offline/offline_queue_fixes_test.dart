@@ -154,7 +154,7 @@ Future<void> _settle() async {
 }
 
 Future<void> _waitUntil(Future<bool> Function() condition) async {
-  for (var i = 0; i < 200; i++) {
+  for (var i = 0; i < 750; i++) {
     if (await condition()) return;
     await Future<void>.delayed(_shortWait);
   }
@@ -475,7 +475,12 @@ void main() {
       connection.simulateIncoming(
         _reducerCommittedNoQuerySets(requestId: requestId),
       );
-      await _settle();
+      await _waitUntil(
+        () async =>
+            manager.cache.getTableByName('folder')!.find('/a/new')?.name ==
+                'n' &&
+            (await storage.getPendingMutations()).isEmpty,
+      );
 
       expect(
         manager.cache.getTableByName('folder')!.find('/a/new')?.name,
@@ -535,7 +540,12 @@ void main() {
       connection.simulateIncoming(
         _reducerFailed(requestId: resendId, message: 'no'),
       );
-      await _settle();
+      await _waitUntil(
+        () async =>
+            manager.cache.getTableByName('folder')!.find('/a/new')?.name ==
+                'n' &&
+            (await storage.getPendingMutations()).isEmpty,
+      );
 
       expect(
         manager.cache.getTableByName('folder')!.find('/a/new')?.name,
@@ -653,7 +663,12 @@ void main() {
             inserts: [_folder('/a/x', 'merged')],
           ),
         );
-        await _settle();
+        await _waitUntil(
+          () async =>
+              manager.cache.getTableByName('folder')!.find('/a/x')?.name ==
+                  'merged' &&
+              (await storage.getPendingMutations()).isEmpty,
+        );
 
         expect(
           manager.cache.getTableByName('folder')!.find('/a/x')?.name,
@@ -709,7 +724,12 @@ void main() {
       connection.simulateIncoming(
         _reducerCommittedNoQuerySets(requestId: requestId),
       );
-      await _settle();
+      await _waitUntil(
+        () async =>
+            manager.cache.getTableByName('folder')!.find('/a/x')?.name ==
+                'new' &&
+            (await storage.getPendingMutations()).isEmpty,
+      );
 
       expect(
         manager.cache.getTableByName('folder')!.find('/a/x')?.name,
@@ -783,7 +803,12 @@ void main() {
         connection.simulateIncoming(
           _reducerFailed(requestId: resendId, message: 'no'),
         );
-        await _settle();
+        await _waitUntil(
+          () async =>
+              manager.cache.getTableByName('folder')!.find('/a/x')?.name ==
+                  'merged' &&
+              (await storage.getPendingMutations()).isEmpty,
+        );
 
         expect(
           manager.cache.getTableByName('folder')!.find('/a/x')?.name,

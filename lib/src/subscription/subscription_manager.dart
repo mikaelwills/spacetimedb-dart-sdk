@@ -115,6 +115,10 @@ class SubscriptionManager {
       cache,
       isQuerySetOpen: (querySetId) =>
           _subscriptionsByQuerySetId.containsKey(querySetId),
+      unsettledSetClaims: _unsettledSetClaimsRow,
+      isQuerySetSettled: (querySetId) =>
+          _appliedSetIds.contains(querySetId) &&
+          !_batchErroredSetIds.contains(querySetId),
     );
 
     if (offlineStorage != null) {
@@ -1170,6 +1174,22 @@ class SubscriptionManager {
     return false;
   }
 
+  Set<int> _unsettledSetClaimsRow(
+    String tableName,
+    Map<String, dynamic> rowJson,
+  ) {
+    final claimed = <int>{};
+    for (final entry in _subscriptionsByQuerySetId.entries) {
+      final settled =
+          _appliedSetIds.contains(entry.key) &&
+          !_batchErroredSetIds.contains(entry.key);
+      if (settled) continue;
+      final claim = tryBuildRowClaim(entry.value, tableName);
+      if (claim != null && claim(rowJson)) claimed.add(entry.key);
+    }
+    return claimed;
+  }
+
   Set<int> _closedSetTagsForRow(
     String tableName,
     Map<String, dynamic> rowJson,
@@ -1439,7 +1459,13 @@ class SubscriptionManager {
               reconcile: reconcile,
               onProtectedKeyCommitted: reconcile
                   ? onProtectedKeyCommitted
-                  : null,
+                  : deletes.getRows().isEmpty
+                  ? null
+                  : (primaryKey, committedRowJson) {
+                      if (committedRowJson == null) {
+                        onProtectedKeyCommitted(primaryKey, committedRowJson);
+                      }
+                    },
               onOwnershipGained: (pk) =>
                   ownershipGains.add((tableUpdate.tableName, pk)),
             ),

@@ -50,6 +50,22 @@ class ConfirmedRowFacts {
   closedSetTags;
 }
 
+class _WrittenReport {
+  const _WrittenReport(
+    this.tableName,
+    this.table,
+    this.primaryKey,
+    this.before,
+    this.reported,
+  );
+
+  final String tableName;
+  final dynamic table;
+  final dynamic primaryKey;
+  final dynamic before;
+  final StashedCommit reported;
+}
+
 class OptimisticStateManager {
   final ClientCache _cache;
   final Map<String, List<OptimisticEntry>> _entries = {};
@@ -63,9 +79,17 @@ class OptimisticStateManager {
   OptimisticStateManager(
     this._cache, {
     bool Function(int querySetId)? isQuerySetOpen,
-  }) : _isQuerySetOpen = isQuerySetOpen ?? ((_) => true);
+    Set<int> Function(String tableName, Map<String, dynamic> rowJson)?
+    unsettledSetClaims,
+    bool Function(int querySetId)? isQuerySetSettled,
+  }) : _isQuerySetOpen = isQuerySetOpen ?? ((_) => true),
+       _unsettledSetClaims = unsettledSetClaims ?? ((_, _) => const {}),
+       _isQuerySetSettled = isQuerySetSettled ?? ((_) => false);
 
   final bool Function(int querySetId) _isQuerySetOpen;
+  final bool Function(int querySetId) _isQuerySetSettled;
+  final Set<int> Function(String tableName, Map<String, dynamic> rowJson)
+  _unsettledSetClaims;
 
   void markRequestDurablyQueued(String requestId) {
     _durablyQueuedRequestIds.add(requestId);
@@ -273,6 +297,9 @@ class OptimisticStateManager {
           entry.primaryKey,
         );
       }
+      if (entry.type == OptimisticChangeType.insert) {
+        _dropReportedAbsence(entry.tableName, entry.primaryKey);
+      }
       if (entry.primaryKey != null &&
           _isKeyStillOptimistic(entry.tableName, entry.primaryKey) &&
           !(_committed[entry.tableName]?[entry.primaryKey]?.reported ??
@@ -300,6 +327,7 @@ class OptimisticStateManager {
   ) {
     final taken = _takenReported.remove(requestId);
     if (taken == null) return;
+    final written = <_WrittenReport>[];
     for (final tableEntry in taken.entries) {
       final table = _cache.getTableByName(tableEntry.key);
       if (table == null) continue;
@@ -307,18 +335,66 @@ class OptimisticStateManager {
         final pk = keyEntry.key;
         if (touchedKeysByTable[tableEntry.key]?.contains(pk) ?? false) continue;
         if (_isKeyStillOptimistic(tableEntry.key, pk)) continue;
-        if (!table.liveOwnedKeys(pk).any((id) => _isQuerySetOpen(id as int))) {
-          continue;
-        }
         final reported = keyEntry.value;
+        final before = table.find(pk);
         if (reported.rowJson == null) {
-          table.deleteRow(pk);
+          if (!_reportedAbsenceApplies(table, tableEntry.key, pk, before)) {
+            continue;
+          }
+          if (before != null) table.deleteRow(pk);
         } else {
+          if (!table
+              .liveOwnedKeys(pk)
+              .any((id) => _isQuerySetOpen(id as int))) {
+            continue;
+          }
           final row = table.rowFromJson(reported.rowJson!);
-          if (row != null) table.insertRow(row);
+          if (row == null) continue;
+          table.insertRow(row);
         }
+        written.add(
+          _WrittenReport(tableEntry.key, table, pk, before, reported),
+        );
       }
     }
+    for (final report in written) {
+      if (_isKeyStillOptimistic(report.tableName, report.primaryKey)) {
+        if (reportedStateFor(report.tableName, report.primaryKey) == null) {
+          stashCommittedState(
+            report.tableName,
+            report.primaryKey,
+            report.reported.rowJson,
+          );
+        }
+        continue;
+      }
+      _emitIfShownChanged(
+        report.table,
+        report.before,
+        report.table.find(report.primaryKey),
+      );
+    }
+  }
+
+  bool _reportedAbsenceApplies(
+    dynamic table,
+    String tableName,
+    dynamic primaryKey,
+    dynamic shownRow,
+  ) {
+    if (table.liveOwnedKeys(primaryKey).isNotEmpty) return false;
+    final unsettledHolders = (table.ownedKeys(primaryKey) as Set<dynamic>)
+        .where((id) => !_isQuerySetSettled(id as int));
+    if (unsettledHolders.isNotEmpty) return false;
+    final shownJson = shownRow == null
+        ? null
+        : table.decoder.toJson(shownRow) as Map<String, dynamic>?;
+    final claimed = shownJson == null
+        ? const <int>{}
+        : _unsettledSetClaims(tableName, shownJson);
+    if (claimed.isEmpty) return true;
+    table.holdRowForSets(primaryKey, claimed);
+    return false;
   }
 
   Set<String> settleConfirmedInserts(
@@ -448,6 +524,15 @@ class OptimisticStateManager {
       }
     }
     return false;
+  }
+
+  void _dropReportedAbsence(String tableName, dynamic primaryKey) {
+    if (primaryKey == null) return;
+    final byKey = _committed[tableName];
+    final version = byKey?[primaryKey];
+    if (version == null || !version.reported || version.rowJson != null) return;
+    byKey!.remove(primaryKey);
+    if (byKey.isEmpty) _committed.remove(tableName);
   }
 
   void _releaseStashIfNoLongerOptimistic(String tableName, dynamic primaryKey) {
