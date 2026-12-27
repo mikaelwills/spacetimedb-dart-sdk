@@ -2,6 +2,8 @@ import 'package:spacetimedb_sdk/src/diagnostics/held_query.dart';
 import 'package:spacetimedb_sdk/src/diagnostics/row_predicate.dart';
 import 'package:spacetimedb_sdk/src/subscription/subscription_manager.dart';
 
+const int unclaimedInsertTag = -1;
+
 class QuerySetTags {
   QuerySetTags._(this._queries, this._tags) : allTags = _tags.toSet();
 

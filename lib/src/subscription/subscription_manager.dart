@@ -1158,8 +1158,9 @@ class SubscriptionManager {
   };
 
   bool _openSetClaimsRow(String tableName, Map<String, dynamic> rowJson) {
-    for (final queries in _subscriptionsByQuerySetId.values) {
-      final claim = tryBuildRowClaim(queries, tableName);
+    for (final entry in _subscriptionsByQuerySetId.entries) {
+      if (!_appliedSetIds.contains(entry.key)) continue;
+      final claim = tryBuildRowClaim(entry.value, tableName);
       if (claim != null && claim(rowJson)) return true;
     }
     return false;

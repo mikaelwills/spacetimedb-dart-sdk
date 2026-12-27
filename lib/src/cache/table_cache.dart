@@ -217,6 +217,7 @@ class TableCache<T> {
       if (owners.isEmpty) onOwnershipGained?.call(pk);
       owners.add(querySetId);
       _releasePreviousOwner(pk, querySetId);
+      _dropUnclaimedTag(pk);
     }
 
     final suppressInsertEvents = <dynamic>{};
@@ -402,6 +403,7 @@ class TableCache<T> {
     for (final pk in snapshotKeys) {
       _rowOwners.putIfAbsent(pk, RowOwners.new).add(querySetId);
       _releasePreviousOwner(pk, querySetId);
+      _dropUnclaimedTag(pk);
     }
 
     if (!reconnectInFlight) {
@@ -415,9 +417,10 @@ class TableCache<T> {
               : decoder.toJson(row);
           if (json != null &&
               !_isHeld(pk) &&
-              !_retainedTags.containsKey(pk) &&
+              !_hasQueryTag(pk) &&
               claimsRow != null &&
               claimsRow(json)) {
+            _dropUnclaimedTag(pk);
             onProtectedKeyCommitted?.call(pk, null);
           }
           continue;
@@ -480,9 +483,7 @@ class TableCache<T> {
       final rowJson = row == null || !decoder.supportsJsonSerialization
           ? null
           : decoder.toJson(row);
-      _retainedTags
-          .putIfAbsent(pk, () => <int>{})
-          .addAll(tags!.tagsForRow(rowJson));
+      _addRetainedTags(pk, tags!.tagsForRow(rowJson));
     }
 
     void evictOrRetain(dynamic pk, {required bool protected}) {
@@ -879,14 +880,31 @@ class TableCache<T> {
           if (tag is int) tag,
       };
       if (parsed.isEmpty) continue;
-      _retainedTags.putIfAbsent(pk, () => <int>{}).addAll(parsed);
+      _addRetainedTags(pk, parsed);
     }
   }
 
   @internal
   void retainRowWithTags(dynamic primaryKey, Set<int> tags) {
     if (tags.isEmpty) return;
+    _addRetainedTags(primaryKey, tags);
+  }
+
+  void _addRetainedTags(dynamic primaryKey, Set<int> tags) {
     _retainedTags.putIfAbsent(primaryKey, () => <int>{}).addAll(tags);
+    if (tags.any((tag) => tag != unclaimedInsertTag)) {
+      _dropUnclaimedTag(primaryKey);
+    }
+  }
+
+  bool _hasQueryTag(dynamic primaryKey) =>
+      _retainedTags[primaryKey]?.any((tag) => tag != unclaimedInsertTag) ??
+      false;
+
+  void _dropUnclaimedTag(dynamic primaryKey) {
+    final tags = _retainedTags[primaryKey];
+    if (tags == null || !tags.remove(unclaimedInsertTag)) return;
+    if (tags.isEmpty) _retainedTags.remove(primaryKey);
   }
 
   @internal

@@ -133,9 +133,9 @@ class MutationSyncer implements MutationHandler {
     _lateCommitted.remove(requestId);
     _abortRecheckCount.remove(requestId);
     _optimisticState.clearConfirmedOverlay(requestId);
+    if (!await _saveConfirmedInserts(mutation)) return _SyncStep.stop;
     await _storage.dequeueMutation(requestId);
     _decrementPendingCount();
-    _releaseConfirmedInserts(mutation);
     await _persistSavedTables(mutation);
     if (!_disposed) {
       _mutationSyncResultController.add(
@@ -854,24 +854,23 @@ class MutationSyncer implements MutationHandler {
     }
   }
 
-  void _releaseConfirmedInserts(PendingMutation mutation) {
+  Future<bool> _saveConfirmedInserts(PendingMutation mutation) async {
     final tables = <String>{};
     for (final change
         in mutation.optimisticChanges ?? const <OptimisticChange>[]) {
       if (change.type != OptimisticChangeType.insert) continue;
       final key = _rowKeyOfChange(change);
-      if (key == null) continue;
-      final table = _cache.getTableByName(key.tableName);
-      if (table == null || table.retainedTagsFor(key.primaryKey).isEmpty) {
+      if (key == null ||
+          _optimisticState.isRetainedUnownedInsert(
+            key.tableName,
+            key.primaryKey,
+          )) {
         continue;
       }
-      _optimisticState.releaseRetainedUnownedInsert(
-        key.tableName,
-        key.primaryKey,
-      );
       tables.add(key.tableName);
     }
-    markSnapshotsDirty(tables);
+    if (tables.isNotEmpty) await persistTableSnapshots(onlyTables: tables);
+    return !_disposed;
   }
 
   Future<void> _markInsertRejected(PendingMutation mutation) async {
@@ -1017,6 +1016,7 @@ class MutationSyncer implements MutationHandler {
     if (result.isSuccess) {
       _abortRecheckCount.remove(mutation.requestId);
       _optimisticState.clearConfirmedOverlay(mutation.requestId);
+      if (!await _saveConfirmedInserts(mutation)) return _SyncStep.stop;
       try {
         await _storage.dequeueMutation(mutation.requestId);
       } catch (e) {
@@ -1026,7 +1026,6 @@ class MutationSyncer implements MutationHandler {
         );
       }
       _decrementPendingCount();
-      _releaseConfirmedInserts(mutation);
       SdkLogger.d('Synced mutation: ${mutation.reducerName}');
       if (!_disposed) {
         _mutationSyncResultController.add(
@@ -1068,9 +1067,9 @@ class MutationSyncer implements MutationHandler {
       _optimisticState.confirmOptimisticChange(mutation.requestId);
       _optimisticState.showReportedAfterConfirm(mutation.requestId, const {});
       _optimisticState.clearConfirmedOverlay(mutation.requestId);
+      if (!await _saveConfirmedInserts(mutation)) return _SyncStep.stop;
       await _storage.dequeueMutation(mutation.requestId);
       _decrementPendingCount();
-      _releaseConfirmedInserts(mutation);
       await _persistSavedTables(mutation);
       if (!_disposed) {
         _mutationSyncResultController.add(
@@ -1128,9 +1127,9 @@ class MutationSyncer implements MutationHandler {
         _optimisticState.confirmOptimisticChange(mutation.requestId);
         _optimisticState.showReportedAfterConfirm(mutation.requestId, const {});
         _optimisticState.clearConfirmedOverlay(mutation.requestId);
+        if (!await _saveConfirmedInserts(mutation)) return _SyncStep.stop;
         await _storage.dequeueMutation(mutation.requestId);
         _decrementPendingCount();
-        _releaseConfirmedInserts(mutation);
         await _persistSavedTables(mutation);
         if (!_disposed) {
           _mutationSyncResultController.add(

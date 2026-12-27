@@ -4,6 +4,7 @@ import 'package:spacetimedb_sdk/src/cache/client_cache.dart';
 import 'package:spacetimedb_sdk/src/events/event.dart';
 import 'package:spacetimedb_sdk/src/events/event_context.dart';
 import 'package:spacetimedb_sdk/src/events/transaction_batch.dart';
+import 'package:spacetimedb_sdk/src/subscription/query_set_tags.dart';
 import 'package:spacetimedb_sdk/src/utils/sdk_logger.dart';
 
 import 'optimistic_change.dart';
@@ -81,6 +82,9 @@ class OptimisticStateManager {
     if (primaryKey == null || rowJson == null) return;
     (_retainedUnowned[tableName] ??= {})[primaryKey] = rowJson;
   }
+
+  bool isRetainedUnownedInsert(String tableName, dynamic primaryKey) =>
+      _retainedUnowned[tableName]?.containsKey(primaryKey) ?? false;
 
   void releaseRetainedUnownedInsert(String tableName, dynamic primaryKey) {
     final byKey = _retainedUnowned[tableName];
@@ -323,6 +327,9 @@ class OptimisticStateManager {
     ConfirmedRowFacts facts,
   ) {
     final tables = <String>{};
+    final pureInsert = confirmed.every(
+      (entry) => entry.type == OptimisticChangeType.insert,
+    );
     for (final entry in confirmed) {
       if (entry.type != OptimisticChangeType.insert) continue;
       final pk = entry.primaryKey;
@@ -339,10 +346,16 @@ class OptimisticStateManager {
           (!facts.answerHasRows(tableName) &&
               !facts.openSetClaims(tableName, rowJson));
       if (keep) {
-        if (!facts.answerHasQuerySets && isRequestDurablyQueued(requestId)) {
+        final tags = {...facts.closedSetTags(tableName, rowJson)};
+        if (tags.isEmpty && pureInsert && table.retainedTagsFor(pk).isEmpty) {
+          tags.add(unclaimedInsertTag);
+        }
+        table.retainRowWithTags(pk, tags);
+        if (!facts.answerHasQuerySets &&
+            isRequestDurablyQueued(requestId) &&
+            table.retainedTagsFor(pk).isEmpty) {
           retainUnownedInsert(tableName, pk, rowJson);
         }
-        table.retainRowWithTags(pk, facts.closedSetTags(tableName, rowJson));
       } else if (!laterEditWaits) {
         table.deleteRow(pk);
       }
