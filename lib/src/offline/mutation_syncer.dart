@@ -36,8 +36,7 @@ class MutationSyncer implements MutationHandler {
   QuerySetTags? Function(int querySetId, String tableName)? querySetTagResolver;
 
   bool _syncLoopActive = false;
-  bool _resyncRequested = false;
-  bool _resyncClearsAwaited = false;
+  _ResyncRequest? _resyncRequest;
   bool _lastCyclePaused = false;
   bool _disposed = false;
   bool _storageInitialized = false;
@@ -151,8 +150,9 @@ class MutationSyncer implements MutationHandler {
   Future<void> syncPendingMutations({bool afterNewEdit = false}) async {
     if (_disposed) return;
     if (_syncLoopActive) {
-      _resyncRequested = true;
-      if (!afterNewEdit) _resyncClearsAwaited = true;
+      _requestResync(
+        afterNewEdit ? _ResyncRequest.newEdit : _ResyncRequest.full,
+      );
       SdkLogger.d('Sync already in progress; follow-up sync requested');
       return;
     }
@@ -169,12 +169,12 @@ class MutationSyncer implements MutationHandler {
         clearAwaited: !afterNewEdit,
         afterNewEdit: afterNewEdit,
       );
-      while (_takeResyncRequest()) {
-        final clearAwaited = _resyncClearsAwaited;
-        _resyncClearsAwaited = false;
+      while (true) {
+        final request = _takeResyncRequest();
+        if (request == null) break;
         await _runSyncCycle(
-          clearAwaited: clearAwaited,
-          afterNewEdit: !clearAwaited,
+          clearAwaited: request == _ResyncRequest.full,
+          afterNewEdit: request == _ResyncRequest.newEdit,
         );
       }
     } finally {
@@ -250,8 +250,15 @@ class MutationSyncer implements MutationHandler {
       for (final tableName in registered) {
         if (_cache.isEventTable(tableName)) continue;
         final List<Map<String, dynamic>>? rows;
+        final List<Map<String, dynamic>>? tagRows;
         try {
           rows = await _storage.loadTableSnapshot(tableName);
+          final hasTags =
+              querySetTagResolver != null &&
+              (_cache.getTableByName(tableName)?.hasPrimaryKey ?? false);
+          tagRows = hasTags
+              ? await _storage.loadTableSnapshot(tagSnapshotName(tableName))
+              : null;
         } catch (e) {
           SdkLogger.e(
             'CACHE_LOAD: table "$tableName" cannot be read, not saved until '
@@ -281,12 +288,7 @@ class MutationSyncer implements MutationHandler {
             continue;
           }
           table.loadFromSerializable(rows);
-          if (querySetTagResolver != null && table.hasPrimaryKey) {
-            final tagRows = await _storage.loadTableSnapshot(
-              tagSnapshotName(tableName),
-            );
-            if (tagRows != null) table.loadRetainedTags(tagRows);
-          }
+          if (tagRows != null) table.loadRetainedTags(tagRows);
           loadedTables++;
           loadedRows += rows.length;
           SdkLogger.d(
@@ -310,7 +312,9 @@ class MutationSyncer implements MutationHandler {
         _optimisticState.markRequestDurablyQueued(mutation.requestId);
         _optimisticState.applyOptimisticChanges(mutation.requestId, [
           for (final change in mutation.optimisticChanges ?? const [])
-            if (!rejectedInsertKeys.contains(_rowKeyOfChange(change))) change,
+            if (!change.serverRowAbsent &&
+                !rejectedInsertKeys.contains(_rowKeyOfChange(change)))
+              change,
         ]);
       }
 
@@ -349,7 +353,9 @@ class MutationSyncer implements MutationHandler {
   Future<void> persistTableSnapshots({required Set<String> onlyTables}) async {
     if (_disposed) return;
     _clearDirtySnapshots(onlyTables);
-    await _writeTableSnapshots(onlyTables);
+    final save = _writeTableSnapshots(onlyTables);
+    _snapshotFlushes = Future.wait([_snapshotFlushes, save]).then((_) {});
+    await save;
     if (_snapshotFlushTimer == null && _dirtySnapshotTables.isNotEmpty) {
       final tables = Set<String>.of(_dirtySnapshotTables);
       _dirtySnapshotTables.clear();
@@ -391,12 +397,8 @@ class MutationSyncer implements MutationHandler {
     );
   }
 
-  void _clearDirtySnapshots(Set<String>? tables) {
-    if (tables == null) {
-      _dirtySnapshotTables.clear();
-    } else {
-      _dirtySnapshotTables.removeAll(tables);
-    }
+  void _clearDirtySnapshots(Set<String> tables) {
+    _dirtySnapshotTables.removeAll(tables);
     if (_dirtySnapshotTables.isNotEmpty) return;
     _snapshotFlushTimer?.cancel();
     _snapshotFlushTimer = null;
@@ -471,13 +473,19 @@ class MutationSyncer implements MutationHandler {
     );
   }
 
-  bool _takeResyncRequest() {
-    if (!_resyncRequested) return false;
-    _resyncRequested = false;
-    if (_disposed) return false;
-    if (_connection.state is! Connected) return false;
-    if (_lastCyclePaused && !_resyncClearsAwaited) return false;
-    return _cachedPendingCount > 0;
+  void _requestResync(_ResyncRequest request) {
+    if (_resyncRequest != _ResyncRequest.full) _resyncRequest = request;
+  }
+
+  _ResyncRequest? _takeResyncRequest() {
+    final request = _resyncRequest;
+    if (request == null) return null;
+    _resyncRequest = null;
+    if (_disposed) return null;
+    if (_connection.state is! Connected) return null;
+    if (_lastCyclePaused && request != _ResyncRequest.full) return null;
+    if (_cachedPendingCount <= 0) return null;
+    return request;
   }
 
   Future<void> _runSyncCycle({
@@ -632,11 +640,11 @@ class MutationSyncer implements MutationHandler {
   }
 
   Future<void> _rollBackAndSave(PendingMutation mutation) async {
-    final serverRows = _serverRowsOf(mutation);
+    final serverStates = _serverStatesOf(mutation);
     final touched = _optimisticState.rollbackOptimisticChanges(
       mutation.requestId,
     );
-    await _correctLaterEdits(mutation, serverRows);
+    await _correctLaterEdits(mutation, serverStates);
     final tables = <String>{
       ...touched,
       for (final change
@@ -662,77 +670,90 @@ class MutationSyncer implements MutationHandler {
     return (tableName: change.tableName, primaryKey: primaryKey);
   }
 
-  Map<RowKey, Map<String, dynamic>?> _serverRowsOf(PendingMutation mutation) {
-    final rows = <RowKey, Map<String, dynamic>?>{};
+  Map<RowKey, StashedCommit> _serverStatesOf(PendingMutation mutation) {
+    final states = <RowKey, StashedCommit>{};
     for (final change
         in mutation.optimisticChanges ?? const <OptimisticChange>[]) {
       final key = _rowKeyOfChange(change);
       if (key == null) continue;
-      rows[key] = _optimisticState.committedRowJsonFor(
+      final known = _optimisticState.committedStateFor(
         key.tableName,
         key.primaryKey,
       );
+      if (known != null) {
+        states[key] = known;
+      } else if (change.type == OptimisticChangeType.insert) {
+        states[key] = const StashedCommit(null);
+      }
     }
-    return rows;
+    return states;
   }
 
   Future<void> _correctLaterEdits(
     PendingMutation dropped,
-    Map<RowKey, Map<String, dynamic>?> serverRows,
+    Map<RowKey, StashedCommit> serverStates,
   ) async {
-    for (final entry in serverRows.entries) {
-      if (entry.value == null) continue;
-      final queue = await _storage.getPendingMutations();
-      final start = queue.indexWhere((m) => m.requestId == dropped.requestId);
-      if (start < 0) return;
-      for (var i = start + 1; i < queue.length; i++) {
-        final later = queue[i];
-        if (!_changesRow(later, entry.key)) continue;
-        final corrected = _withServerOldRow(later, entry.key, entry.value);
-        if (corrected != null) await _storage.enqueueMutation(corrected);
-        break;
+    for (final entry in serverStates.entries) {
+      final serverRow = entry.value.rowJson;
+      if (serverRow == null) {
+        await _markLaterChangesAbsent(dropped, entry.key);
+      } else {
+        await _rebaseFirstLaterEdit(dropped, entry.key, serverRow);
       }
     }
   }
 
-  bool _changesRow(PendingMutation mutation, RowKey key) {
-    final changes = mutation.optimisticChanges;
-    if (changes == null) return false;
-    return changes.any((change) => _rowKeyOfChange(change) == key);
+  Future<void> _rebaseFirstLaterEdit(
+    PendingMutation dropped,
+    RowKey key,
+    Map<String, dynamic> serverRow,
+  ) async {
+    final queue = await _storage.getPendingMutations();
+    final start = queue.indexWhere((m) => m.requestId == dropped.requestId);
+    if (start < 0) return;
+    for (var i = start + 1; i < queue.length; i++) {
+      final later = queue[i];
+      final changes = later.optimisticChanges;
+      if (changes == null) continue;
+      final index = changes.indexWhere((c) => _rowKeyOfChange(c) == key);
+      if (index < 0) continue;
+      final next = List<OptimisticChange>.of(changes);
+      next[index] = changes[index].withServerRow(serverRow);
+      await _storage.enqueueMutation(later.copyWith(optimisticChanges: next));
+      return;
+    }
   }
 
-  PendingMutation? _withServerOldRow(
-    PendingMutation mutation,
+  Future<void> _markLaterChangesAbsent(
+    PendingMutation dropped,
     RowKey key,
-    Map<String, dynamic>? serverRow,
-  ) {
-    final changes = mutation.optimisticChanges;
-    if (changes == null) return null;
-    final index = changes.indexWhere(
-      (change) => _rowKeyOfChange(change) == key,
-    );
-    if (index < 0) return null;
-    if (serverRow == null) return null;
-    final change = changes[index];
-    final OptimisticChange replacement = switch (change.type) {
-      OptimisticChangeType.insert => OptimisticChange.update(
-        change.tableName,
-        serverRow,
-        change.newRowJson!,
-      ),
-      OptimisticChangeType.update => OptimisticChange.update(
-        change.tableName,
-        serverRow,
-        change.newRowJson!,
-      ),
-      OptimisticChangeType.delete => OptimisticChange.delete(
-        change.tableName,
-        serverRow,
-      ),
-    };
-    final next = List<OptimisticChange>.of(changes);
-    next[index] = replacement;
-    return mutation.copyWith(optimisticChanges: next);
+  ) async {
+    final queue = await _storage.getPendingMutations();
+    final start = queue.indexWhere((m) => m.requestId == dropped.requestId);
+    if (start < 0) return;
+    for (var i = start + 1; i < queue.length; i++) {
+      final later = queue[i];
+      final changes = later.optimisticChanges;
+      if (changes == null) continue;
+      var reachedInsert = false;
+      var marked = false;
+      final next = <OptimisticChange>[];
+      for (final change in changes) {
+        if (reachedInsert || _rowKeyOfChange(change) != key) {
+          next.add(change);
+        } else if (change.type == OptimisticChangeType.insert) {
+          reachedInsert = true;
+          next.add(change);
+        } else {
+          marked = true;
+          next.add(change.withServerRowAbsent());
+        }
+      }
+      if (marked) {
+        await _storage.enqueueMutation(later.copyWith(optimisticChanges: next));
+      }
+      if (reachedInsert) return;
+    }
   }
 
   void _releaseConfirmedInserts(PendingMutation mutation) {
@@ -757,15 +778,6 @@ class MutationSyncer implements MutationHandler {
 
   Future<void> _markInsertRejected(PendingMutation mutation) async {
     await _storage.enqueueMutation(mutation.copyWith(insertRejected: true));
-    final absent = <RowKey, Map<String, dynamic>?>{};
-    for (final change
-        in mutation.optimisticChanges ?? const <OptimisticChange>[]) {
-      final key = _rowKeyOfChange(change);
-      if (key != null && change.type == OptimisticChangeType.insert) {
-        absent[key] = null;
-      }
-    }
-    await _correctLaterEdits(mutation, absent);
   }
 
   Future<void> _discardMutation(
@@ -1132,3 +1144,5 @@ typedef RowKey = ({String tableName, dynamic primaryKey});
 enum _TimeoutOutcome { landed, notLanded, undetectable }
 
 enum _SyncStep { next, pauseQueue, stop }
+
+enum _ResyncRequest { newEdit, full }

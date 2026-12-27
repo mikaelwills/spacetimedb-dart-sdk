@@ -37,11 +37,13 @@ class OptimisticChange {
   final OptimisticChangeType type;
   final Map<String, dynamic>? oldRowJson;
   final Map<String, dynamic>? newRowJson;
+  final bool serverRowAbsent;
 
   OptimisticChange.insert(this.tableName, Map<String, dynamic> row)
     : type = OptimisticChangeType.insert,
       oldRowJson = null,
-      newRowJson = row;
+      newRowJson = row,
+      serverRowAbsent = false;
 
   OptimisticChange.update(
     this.tableName,
@@ -49,12 +51,44 @@ class OptimisticChange {
     Map<String, dynamic> newRow,
   ) : type = OptimisticChangeType.update,
       oldRowJson = oldRow,
-      newRowJson = newRow;
+      newRowJson = newRow,
+      serverRowAbsent = false;
 
   OptimisticChange.delete(this.tableName, Map<String, dynamic> row)
     : type = OptimisticChangeType.delete,
       oldRowJson = row,
-      newRowJson = null;
+      newRowJson = null,
+      serverRowAbsent = false;
+
+  OptimisticChange._({
+    required this.tableName,
+    required this.type,
+    required this.oldRowJson,
+    required this.newRowJson,
+    required this.serverRowAbsent,
+  });
+
+  OptimisticChange withServerRow(Map<String, dynamic> serverRow) {
+    return switch (type) {
+      OptimisticChangeType.insert || OptimisticChangeType.update =>
+        OptimisticChange.update(tableName, serverRow, newRowJson!),
+      OptimisticChangeType.delete => OptimisticChange.delete(
+        tableName,
+        serverRow,
+      ),
+    };
+  }
+
+  OptimisticChange withServerRowAbsent() {
+    if (serverRowAbsent) return this;
+    return OptimisticChange._(
+      tableName: tableName,
+      type: type,
+      oldRowJson: oldRowJson,
+      newRowJson: newRowJson,
+      serverRowAbsent: true,
+    );
+  }
 
   /// Build an insert change from a typed row. The SDK extracts the table
   /// name and serializes the row via the decoder — no hand-typed map and
@@ -95,6 +129,7 @@ class OptimisticChange {
     'type': type.name,
     'oldRowJson': oldRowJson,
     'newRowJson': newRowJson,
+    if (serverRowAbsent) 'serverRowAbsent': true,
   };
 
   factory OptimisticChange.fromJson(Map<String, dynamic> json) {
@@ -108,23 +143,27 @@ class OptimisticChange {
     }
 
     final type = OptimisticChangeType.values.byName(typeName);
+    final OptimisticChange change;
     switch (type) {
       case .insert:
         if (newRowJson == null) {
           throw FormatException('Insert missing newRowJson: $json');
         }
-        return OptimisticChange.insert(tableName, newRowJson);
+        change = OptimisticChange.insert(tableName, newRowJson);
       case .update:
         if (oldRowJson == null || newRowJson == null) {
           throw FormatException('Update missing old/newRowJson: $json');
         }
-        return OptimisticChange.update(tableName, oldRowJson, newRowJson);
+        change = OptimisticChange.update(tableName, oldRowJson, newRowJson);
       case .delete:
         if (oldRowJson == null) {
           throw FormatException('Delete missing oldRowJson: $json');
         }
-        return OptimisticChange.delete(tableName, oldRowJson);
+        change = OptimisticChange.delete(tableName, oldRowJson);
     }
+    return json['serverRowAbsent'] == true
+        ? change.withServerRowAbsent()
+        : change;
   }
 
   static Map<String, dynamic> _requireJson<T>(TableCache<T> table, T row) {

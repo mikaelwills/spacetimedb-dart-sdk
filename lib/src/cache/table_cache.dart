@@ -200,10 +200,8 @@ class TableCache<T> {
     void Function(dynamic primaryKey)? onOwnershipGained,
   }) {
     final hadOwnersBefore = <dynamic>{
-      for (final pk in inserts.getRows().map(
-        (bytes) => decoder.getPrimaryKey(decoder.decode(BsatnDecoder(bytes))),
-      ))
-        if (pk != null && _rowOwners[pk]?.isNotEmpty == true) pk,
+      for (final pk in primaryKeysOfRows(inserts))
+        if (_rowOwners[pk]?.isNotEmpty == true) pk,
     };
 
     final changes = _applyChanges(
@@ -378,7 +376,16 @@ class TableCache<T> {
         final pk = decoder.getPrimaryKey(row);
         if (pk == null) continue;
         if (snapshotKeys.contains(pk)) continue;
-        if (protectedKeys != null && protectedKeys.contains(pk)) continue;
+        if (protectedKeys != null && protectedKeys.contains(pk)) {
+          final json = decoder.toJson(row);
+          if (json != null &&
+              !_rowOwners.containsKey(pk) &&
+              claimsRow != null &&
+              claimsRow(json)) {
+            onProtectedKeyCommitted?.call(pk, null);
+          }
+          continue;
+        }
         if (_rowOwners.containsKey(pk)) continue;
         if (_retainedTags.containsKey(pk)) continue;
         toEvict.add(pk);
@@ -702,6 +709,16 @@ class TableCache<T> {
   dynamic primaryKeyFromJson(Map<String, dynamic> json) {
     final row = rowFromJson(json);
     return row == null ? null : decoder.getPrimaryKey(row);
+  }
+
+  @internal
+  Set<dynamic> primaryKeysOfRows(BsatnRowList rows) {
+    final keys = <dynamic>{};
+    for (final bytes in rows.getRows()) {
+      final key = decoder.getPrimaryKey(decoder.decode(BsatnDecoder(bytes)));
+      if (key != null) keys.add(key);
+    }
+    return keys;
   }
 
   void _logUnreadableRow(Object reason) {
@@ -1138,18 +1155,9 @@ class TableCache<T> {
     final deleteBytes = deletes.getRows();
     final insertBytes = inserts.getRows();
 
-    final insertedKeysRaw = <dynamic>{};
-    for (final bytes in insertBytes) {
-      final primaryKey = decoder.getPrimaryKey(
-        decoder.decode(BsatnDecoder(bytes)),
-      );
-      if (primaryKey != null) insertedKeysRaw.add(primaryKey);
-    }
-    for (final bytes in deleteBytes) {
-      final primaryKey = decoder.getPrimaryKey(
-        decoder.decode(BsatnDecoder(bytes)),
-      );
-      if (primaryKey != null && !insertedKeysRaw.contains(primaryKey)) {
+    final insertedKeysRaw = primaryKeysOfRows(inserts);
+    for (final primaryKey in primaryKeysOfRows(deletes)) {
+      if (!insertedKeysRaw.contains(primaryKey)) {
         changes.serverAbsentKeys.add(primaryKey);
       }
     }

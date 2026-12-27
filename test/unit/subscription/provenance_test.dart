@@ -2451,10 +2451,6 @@ void main() {
           ),
         ),
       );
-      expect(
-        logLines,
-        isNot(contains(contains('confirmOrRollbackWithTouchedKeys'))),
-      );
     }
 
     test('outcome tag 1 (OkEmpty), still subscribed — the committed row the '

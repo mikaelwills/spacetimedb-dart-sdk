@@ -122,28 +122,31 @@ void main() {
       });
     });
 
-    group('touch-based confirm/rollback', () {
-      test('touched keys are confirmed, untouched are rolled back', () {
+    group('confirm and rollback', () {
+      test('a confirmed request keeps its rows', () {
         manager.applyOptimisticChanges('req-1', [
           insertChange(1, 'Note 1'),
           insertChange(2, 'Note 2'),
         ]);
 
-        manager.confirmOrRollbackWithTouchedKeys('req-1', {
-          'note': {1},
-        });
+        manager.confirmOptimisticChange('req-1');
 
         expect(table.find(1)?.id, equals(1));
-        expect(table.find(2), isNull);
+        expect(table.find(2)?.id, equals(2));
         expect(manager.hasOptimisticChange('req-1'), isFalse);
       });
 
-      test('tables not in touchedKeys map get fully rolled back', () {
-        manager.applyOptimisticChanges('req-1', [insertChange(1, 'Test')]);
+      test('a rejected request rolls back all its rows', () {
+        manager.applyOptimisticChanges('req-1', [
+          insertChange(1, 'Note 1'),
+          insertChange(2, 'Note 2'),
+        ]);
 
-        manager.confirmOrRollbackWithTouchedKeys('req-1', {});
+        manager.rollbackOptimisticChanges('req-1');
 
         expect(table.find(1), isNull);
+        expect(table.find(2), isNull);
+        expect(manager.hasOptimisticChange('req-1'), isFalse);
       });
     });
 

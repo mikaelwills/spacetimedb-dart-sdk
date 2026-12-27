@@ -100,9 +100,7 @@ void main() {
             reason: 'CRITICAL: Delete PK must be in touchedKeys even though row was already gone from cache',
           );
 
-          optimistic.confirmOrRollbackWithTouchedKeys('req-delete-100', {
-            'note': touchedKeys,
-          });
+          optimistic.confirmOptimisticChange('req-delete-100');
 
           await Future.delayed(const Duration(milliseconds: 10));
 
@@ -114,24 +112,6 @@ void main() {
           );
         },
       );
-
-      test('without fix, row would be incorrectly restored', () {
-        final note = createNote(101, 'Ghost Note');
-        cache.insertRow(note);
-
-        optimistic.applyOptimisticChanges('req-delete-101', [
-          OptimisticChange.delete('note', note.toJson()),
-        ]);
-        expect(cache.find(101), isNull);
-
-        optimistic.confirmOrRollbackWithTouchedKeys('req-delete-101', {});
-
-        expect(
-          cache.find(101)?.id,
-          equals(101),
-          reason: 'With empty touchedKeys (simulating the bug), the delete gets rolled back',
-        );
-      });
     });
 
     group('Test 2: Safety Net - Rollback Check', () {
@@ -158,9 +138,7 @@ void main() {
           reason: 'Server did nothing - empty transaction',
         );
 
-        optimistic.confirmOrRollbackWithTouchedKeys('req-delete-200', {
-          'note': touchedKeys,
-        });
+        optimistic.rollbackOptimisticChanges('req-delete-200');
 
         expect(
           cache.find(200)?.id,
@@ -202,50 +180,13 @@ void main() {
         expect(touchedKeys.contains(302), isTrue);
         expect(touchedKeys.contains(303), isTrue);
 
-        optimistic.confirmOrRollbackWithTouchedKeys('req-batch', {
-          'note': touchedKeys,
-        });
+        optimistic.confirmOptimisticChange('req-batch');
 
         await Future.delayed(const Duration(milliseconds: 10));
 
         expect(cache.find(301), isNull, reason: 'Note A must stay deleted');
         expect(cache.find(302), isNull, reason: 'Note B must stay deleted');
         expect(cache.find(303), isNull, reason: 'Note C must stay deleted');
-      });
-
-      test('partial batch - some confirmed, some rolled back', () {
-        final noteA = createNote(304, 'A');
-        final noteB = createNote(305, 'B');
-
-        cache.insertRow(noteA);
-        cache.insertRow(noteB);
-
-        optimistic.applyOptimisticChanges('req-partial', [
-          OptimisticChange.delete('note', noteA.toJson()),
-          OptimisticChange.delete('note', noteB.toJson()),
-        ]);
-
-        final deletes = createRowList([noteA]);
-        final inserts = BsatnRowList.empty();
-        final touchedKeys = cache.applyTransactionUpdateAndCollectKeys(
-          deletes,
-          inserts,
-          dummyContext,
-        );
-
-        expect(touchedKeys.contains(304), isTrue);
-        expect(touchedKeys.contains(305), isFalse);
-
-        optimistic.confirmOrRollbackWithTouchedKeys('req-partial', {
-          'note': touchedKeys,
-        });
-
-        expect(cache.find(304), isNull, reason: 'Note A was confirmed deleted');
-        expect(
-          cache.find(305)?.id,
-          equals(305),
-          reason: 'Note B was not touched, should be rolled back',
-        );
       });
     });
 
@@ -291,15 +232,13 @@ void main() {
 
         final deletes = createRowList([note]);
         final inserts = BsatnRowList.empty();
-        final touchedKeys = cache.applyTransactionUpdateAndCollectKeys(
+        cache.applyTransactionUpdateAndCollectKeys(
           deletes,
           inserts,
           dummyContext,
         );
 
-        optimistic.confirmOrRollbackWithTouchedKeys('req-delete', {
-          'note': touchedKeys,
-        });
+        optimistic.confirmOptimisticChange('req-delete');
 
         await Future.delayed(const Duration(milliseconds: 10));
 
@@ -330,15 +269,13 @@ void main() {
 
         final deletes = createRowList([updated]);
         final inserts = BsatnRowList.empty();
-        final touchedKeys = cache.applyTransactionUpdateAndCollectKeys(
+        cache.applyTransactionUpdateAndCollectKeys(
           deletes,
           inserts,
           dummyContext,
         );
 
-        optimistic.confirmOrRollbackWithTouchedKeys('req-delete', {
-          'note': touchedKeys,
-        });
+        optimistic.confirmOptimisticChange('req-delete');
 
         expect(
           cache.find(500),
@@ -369,9 +306,7 @@ void main() {
           reason: 'PK 600 should be touched regardless of title mismatch',
         );
 
-        optimistic.confirmOrRollbackWithTouchedKeys('req-delete', {
-          'note': touchedKeys,
-        });
+        optimistic.confirmOptimisticChange('req-delete');
 
         expect(cache.find(600), isNull, reason: 'Row should stay deleted');
       });

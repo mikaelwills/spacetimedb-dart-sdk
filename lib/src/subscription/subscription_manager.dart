@@ -189,7 +189,6 @@ class SubscriptionManager {
   bool isQuerySetFailed(int querySetId) =>
       _failedQuerySets.contains(querySetId);
 
-  @visibleForTesting
   Map<int, List<String>> get subscriptionsByQuerySetId =>
       _subscriptionsByQuerySetId;
 
@@ -1141,25 +1140,18 @@ class SubscriptionManager {
       for (final match in _fromRegex.allMatches(query)) match.group(1)!,
   };
 
-  bool _answerHasRowsForTable(ReducerResultMessage message, String tableName) {
-    for (final querySet in message.querySets) {
-      for (final tableUpdate in querySet.tables) {
-        if (tableUpdate.tableName != tableName) continue;
-        for (final rows in tableUpdate.rows) {
-          if (rows is PersistentTableRows && rows.inserts.rowsData.isNotEmpty) {
-            return true;
-          }
-        }
-      }
+  bool _openSetClaimsRow(String tableName, Map<String, dynamic> rowJson) {
+    for (final queries in _subscriptionsByQuerySetId.values) {
+      final claim = tryBuildRowClaim(queries, tableName);
+      if (claim != null && claim(rowJson)) return true;
     }
     return false;
   }
 
-  Set<int> _closedSetTagsClaiming(String tableName, Object? row) {
-    final table = cache.getTableByName(tableName);
-    if (table == null || row == null) return const {};
-    final rowJson = table.decoder.toJson(row);
-    if (rowJson == null) return const {};
+  Set<int> _closedSetTagsForRow(
+    String tableName,
+    Map<String, dynamic> rowJson,
+  ) {
     final tags = <int>{};
     for (final entry in _everSubscribedQueriesByQuerySetId.entries) {
       if (_subscriptionsByQuerySetId.containsKey(entry.key)) continue;
@@ -1464,7 +1456,7 @@ class SubscriptionManager {
     );
     for (final entry in confirmedEntries) {
       final pk = entry.primaryKey;
-      if (pk == null) continue;
+      if (pk == null || entry.type == OptimisticChangeType.insert) continue;
       if (!_optimisticState
           .optimisticPrimaryKeysForTable(entry.tableName)
           .contains(pk)) {
@@ -1483,6 +1475,60 @@ class SubscriptionManager {
       reconcile: true,
     );
 
+    final tables = <String>{
+      ...touchedKeysByTable.keys,
+      for (final entry in confirmedEntries) entry.tableName,
+    };
+    if (_retainRowsOnUnsubscribe) {
+      tables.addAll(
+        _optimisticState.settleConfirmedInserts(
+          effectiveRequestId,
+          confirmedEntries,
+          _confirmedRowFacts(message),
+        ),
+      );
+    } else {
+      tables.addAll(
+        _settleConfirmedInsertsWithoutRetention(
+          message,
+          effectiveRequestId,
+          confirmedEntries,
+          touchedKeysByTable,
+        ),
+      );
+    }
+
+    if (_optimisticState.isRequestDurablyQueued(effectiveRequestId)) {
+      _mutationSyncer?.markSnapshotsDirty(tables);
+      return;
+    }
+    _mutationSyncer?.persistTableSnapshots(onlyTables: tables);
+  }
+
+  ConfirmedRowFacts _confirmedRowFacts(ReducerResultMessage message) =>
+      ConfirmedRowFacts(
+        answerHasQuerySets: message.querySets.isNotEmpty,
+        answerInsertedKeys: (tableName) {
+          final table = cache.getTableByName(tableName);
+          if (table == null) return const {};
+          return {
+            for (final rows in message.insertsInto(tableName))
+              ...table.primaryKeysOfRows(rows),
+          };
+        },
+        answerHasRows: (tableName) => message
+            .insertsInto(tableName)
+            .any((rows) => rows.rowsData.isNotEmpty),
+        openSetClaims: _openSetClaimsRow,
+        closedSetTags: _closedSetTagsForRow,
+      );
+
+  Set<String> _settleConfirmedInsertsWithoutRetention(
+    ReducerResultMessage message,
+    String effectiveRequestId,
+    List<OptimisticEntry> confirmedEntries,
+    Map<String, Set<dynamic>> touchedKeysByTable,
+  ) {
     final confirmedTables = <String>{};
     final skippedTables = <String>{};
     final appliedTables = <String>{};
@@ -1496,65 +1542,36 @@ class SubscriptionManager {
     }
 
     for (final entry in confirmedEntries) {
+      if (entry.type != OptimisticChangeType.insert) continue;
       final pk = entry.primaryKey;
       if (pk == null) continue;
       final tableName = entry.tableName;
       final table = cache.getTableByName(tableName);
       if (table == null) continue;
-      final stillPending = _optimisticState.optimisticPrimaryKeysForTable(
-        tableName,
-      );
-      if (stillPending.contains(pk)) continue;
+      if (_optimisticState
+          .optimisticPrimaryKeysForTable(tableName)
+          .contains(pk)) {
+        continue;
+      }
       confirmedTables.add(tableName);
+      if (message.querySets.isEmpty) {
+        if (table.ownedKeys(pk).isEmpty &&
+            _optimisticState.isRequestDurablyQueued(effectiveRequestId)) {
+          _optimisticState.retainUnownedInsert(tableName, pk, entry.newRowJson);
+        }
+        continue;
+      }
+      if (skippedTables.contains(tableName) &&
+          !appliedTables.contains(tableName) &&
+          _isTableCoveredByLiveQuerySet(tableName)) {
+        continue;
+      }
       final touchedKeys = touchedKeysByTable[tableName] ?? const {};
-      switch (entry.type) {
-        case .insert:
-          if (message.querySets.isEmpty) {
-            if (table.ownedKeys(pk).isEmpty &&
-                _optimisticState.isRequestDurablyQueued(effectiveRequestId)) {
-              _optimisticState.retainUnownedInsert(
-                tableName,
-                pk,
-                entry.newRowJson,
-              );
-              final closedTags = _retainRowsOnUnsubscribe
-                  ? _closedSetTagsClaiming(tableName, table.getRow(pk))
-                  : const <int>{};
-              if (closedTags.isNotEmpty) {
-                table.retainRowWithTags(pk, closedTags);
-              }
-            }
-            break;
-          }
-          if (skippedTables.contains(tableName) &&
-              !appliedTables.contains(tableName) &&
-              _isTableCoveredByLiveQuerySet(tableName)) {
-            break;
-          }
-          if (!touchedKeys.contains(pk) && table.ownedKeys(pk).isEmpty) {
-            final closedTags =
-                _retainRowsOnUnsubscribe &&
-                    !_answerHasRowsForTable(message, tableName)
-                ? _closedSetTagsClaiming(tableName, table.getRow(pk))
-                : const <int>{};
-            if (closedTags.isEmpty) {
-              table.deleteRow(pk);
-            } else {
-              table.retainRowWithTags(pk, closedTags);
-            }
-          }
-        case .delete:
-        case .update:
-          break;
+      if (!touchedKeys.contains(pk) && table.ownedKeys(pk).isEmpty) {
+        table.deleteRow(pk);
       }
     }
-
-    final tables = {...touchedKeysByTable.keys, ...confirmedTables};
-    if (_optimisticState.isRequestDurablyQueued(effectiveRequestId)) {
-      _mutationSyncer?.markSnapshotsDirty(tables);
-      return;
-    }
-    _mutationSyncer?.persistTableSnapshots(onlyTables: tables);
+    return confirmedTables;
   }
 
   void _applyForeignOrRollback(
@@ -1569,12 +1586,7 @@ class SubscriptionManager {
       reconcile: false,
     );
 
-    if (isCommitted) {
-      _optimisticState.confirmOrRollbackWithTouchedKeys(
-        effectiveRequestId,
-        touchedKeysByTable,
-      );
-    } else {
+    if (!isCommitted) {
       _optimisticState.rollbackOptimisticChanges(effectiveRequestId);
     }
 

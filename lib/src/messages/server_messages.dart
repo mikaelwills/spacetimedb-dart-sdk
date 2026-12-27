@@ -219,6 +219,14 @@ class ReducerResultMessage implements ServerMessage {
   @override
   ServerMessageType get messageType => ServerMessageType.reducerResult;
 
+  List<BsatnRowList> insertsInto(String tableName) => [
+    for (final querySet in querySets)
+      for (final tableUpdate in querySet.tables)
+        if (tableUpdate.tableName == tableName)
+          for (final rows in tableUpdate.rows)
+            if (rows is PersistentTableRows) rows.inserts,
+  ];
+
   static ReducerResultMessage decode(BsatnDecoder decoder) {
     final requestId = decoder.readU32();
     final timestamp = decoder.readU64();
@@ -229,7 +237,6 @@ class ReducerResultMessage implements ServerMessage {
     List<QuerySetUpdate> querySets;
 
     if (outcomeTag == 0) {
-      // Ok(ReducerOk { ret_value: Bytes, transaction_update: TransactionUpdate })
       final retLen = decoder.readU32();
       final retBytes = decoder.readBytes(retLen);
       retValue = retLen == 0 ? null : retBytes;
