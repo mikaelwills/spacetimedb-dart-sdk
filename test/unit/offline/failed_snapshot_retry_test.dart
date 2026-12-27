@@ -4,9 +4,6 @@ import 'dart:io';
 import 'package:fake_async/fake_async.dart';
 import 'package:test/test.dart';
 import 'package:spacetimedb_sdk/codegen.dart';
-import 'package:spacetimedb_sdk/src/cache/client_cache.dart';
-import 'package:spacetimedb_sdk/src/offline/mutation_syncer.dart';
-import 'package:spacetimedb_sdk/src/offline/optimistic_state_manager.dart';
 
 import '../../mocks/mock_connection.dart';
 

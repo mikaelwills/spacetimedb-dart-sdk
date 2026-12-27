@@ -119,6 +119,7 @@ class SubscriptionManager {
       isQuerySetSettled: (querySetId) =>
           _appliedSetIds.contains(querySetId) &&
           !_batchErroredSetIds.contains(querySetId),
+      openSetClaims: _openSetClaimsRowUnerrored,
     );
 
     if (offlineStorage != null) {
@@ -1188,6 +1189,19 @@ class SubscriptionManager {
           _appliedSetIds.contains(entry.key) &&
           !_batchErroredSetIds.contains(entry.key);
       if (settled) continue;
+      final claim = tryBuildRowClaim(entry.value, tableName);
+      if (claim != null && claim(rowJson)) claimed.add(entry.key);
+    }
+    return claimed;
+  }
+
+  Set<int> _openSetClaimsRowUnerrored(
+    String tableName,
+    Map<String, dynamic> rowJson,
+  ) {
+    final claimed = <int>{};
+    for (final entry in _subscriptionsByQuerySetId.entries) {
+      if (_batchErroredSetIds.contains(entry.key)) continue;
       final claim = tryBuildRowClaim(entry.value, tableName);
       if (claim != null && claim(rowJson)) claimed.add(entry.key);
     }

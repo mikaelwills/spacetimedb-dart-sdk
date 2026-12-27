@@ -9,6 +9,8 @@ import 'package:spacetimedb_sdk/src/utils/sdk_logger.dart';
 
 import 'optimistic_change.dart';
 
+enum RowAnswer { has, notKnownYet, gone, noAnswer }
+
 class OptimisticEntry {
   final String tableName;
   final OptimisticChangeType type;
@@ -82,14 +84,39 @@ class OptimisticStateManager {
     Set<int> Function(String tableName, Map<String, dynamic> rowJson)?
     unsettledSetClaims,
     bool Function(int querySetId)? isQuerySetSettled,
+    Set<int> Function(String tableName, Map<String, dynamic> rowJson)?
+    openSetClaims,
   }) : _isQuerySetOpen = isQuerySetOpen ?? ((_) => true),
        _unsettledSetClaims = unsettledSetClaims ?? ((_, _) => const {}),
-       _isQuerySetSettled = isQuerySetSettled ?? ((_) => false);
+       _isQuerySetSettled = isQuerySetSettled ?? ((_) => false),
+       _openSetClaims = openSetClaims ?? ((_, _) => const {});
 
   final bool Function(int querySetId) _isQuerySetOpen;
   final bool Function(int querySetId) _isQuerySetSettled;
   final Set<int> Function(String tableName, Map<String, dynamic> rowJson)
   _unsettledSetClaims;
+  final Set<int> Function(String tableName, Map<String, dynamic> rowJson)
+  _openSetClaims;
+
+  RowAnswer rowAnswerFor(
+    String tableName,
+    dynamic primaryKey,
+    Map<String, dynamic>? rowJson,
+  ) {
+    final table = _cache.getTableByName(tableName);
+    if (table == null || primaryKey == null) return RowAnswer.noAnswer;
+    if (table.liveOwnedKeys(primaryKey).isNotEmpty ||
+        isRetainedUnownedInsert(tableName, primaryKey)) {
+      return RowAnswer.has;
+    }
+    if (rowJson == null) return RowAnswer.noAnswer;
+    final claimed = _openSetClaims(tableName, rowJson);
+    if (claimed.isEmpty) return RowAnswer.noAnswer;
+    if (claimed.any((id) => !_isQuerySetSettled(id))) {
+      return RowAnswer.notKnownYet;
+    }
+    return RowAnswer.gone;
+  }
 
   void markRequestDurablyQueued(String requestId) {
     _durablyQueuedRequestIds.add(requestId);
@@ -562,6 +589,18 @@ class OptimisticStateManager {
     return _committed[tableName]?[primaryKey];
   }
 
+  void _restoreUnlessGone(dynamic table, OptimisticEntry entry) {
+    final pk = entry.primaryKey;
+    final baseJson = _committedBaseFor(entry.tableName, pk)?.rowJson;
+    if (pk != null &&
+        baseJson != null &&
+        rowAnswerFor(entry.tableName, pk, baseJson) == RowAnswer.gone) {
+      table.deleteRow(pk);
+      return;
+    }
+    _restoreCommittedBase(table, entry);
+  }
+
   void _restoreCommittedBase(dynamic table, OptimisticEntry entry) {
     final base = _committedBaseFor(entry.tableName, entry.primaryKey);
     if (base == null) {
@@ -682,9 +721,9 @@ class OptimisticStateManager {
           }
         }
       case .update:
-        _restoreCommittedBase(table, entry);
+        _restoreUnlessGone(table, entry);
       case .delete:
-        _restoreCommittedBase(table, entry);
+        _restoreUnlessGone(table, entry);
     }
 
     _reapplyNewestSurvivingOverlay(

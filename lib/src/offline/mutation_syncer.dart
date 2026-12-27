@@ -841,13 +841,33 @@ class MutationSyncer implements MutationHandler {
     }
 
     var allLanded = true;
+    var deleteHeld = false;
+    var deleteGone = false;
+    final unanswered = <(TableCache, Object?)>[];
     for (final change in changes) {
       final table = _cache.getTableByName(change.tableName);
-      if (table == null ||
-          !table.isSubscribed ||
-          !table.decoder.supportsJsonSerialization) {
+      if (table == null || !table.decoder.supportsJsonSerialization) {
         return _TimeoutOutcome.undetectable;
       }
+      if (overlayIsProof && change.type == OptimisticChangeType.delete) {
+        final target = table.rowFromJson(change.oldRowJson!);
+        if (target == null) return _TimeoutOutcome.undetectable;
+        final pk = table.decoder.getPrimaryKey(target);
+        switch (_optimisticState.rowAnswerFor(
+          change.tableName,
+          pk,
+          change.oldRowJson,
+        )) {
+          case RowAnswer.has || RowAnswer.notKnownYet:
+            deleteHeld = true;
+          case RowAnswer.gone:
+            deleteGone = true;
+          case RowAnswer.noAnswer:
+            unanswered.add((table, pk));
+        }
+        continue;
+      }
+      if (!table.isSubscribed) return _TimeoutOutcome.undetectable;
 
       switch (change.type) {
         case .insert:
@@ -890,18 +910,24 @@ class MutationSyncer implements MutationHandler {
           final target = table.rowFromJson(change.oldRowJson!);
           if (target == null) return _TimeoutOutcome.undetectable;
           final pk = table.decoder.getPrimaryKey(target);
-          if (!overlayIsProof &&
-              (_optimisticState.hasPendingEntryForKey(change.tableName, pk) ||
-                  _optimisticState.wasOverlayConfirmedForKey(
-                    mutation.requestId,
-                    change.tableName,
-                    pk,
-                  ))) {
+          if (_optimisticState.hasPendingEntryForKey(change.tableName, pk) ||
+              _optimisticState.wasOverlayConfirmedForKey(
+                mutation.requestId,
+                change.tableName,
+                pk,
+              )) {
             return _TimeoutOutcome.undetectable;
           }
           if (table.getRow(pk) != null) {
             allLanded = false;
           }
+      }
+    }
+    if (deleteHeld) allLanded = false;
+    if (!deleteHeld && !deleteGone) {
+      for (final (table, pk) in unanswered) {
+        if (!table.isSubscribed) return _TimeoutOutcome.undetectable;
+        if (table.getRow(pk) != null) allLanded = false;
       }
     }
     return allLanded ? _TimeoutOutcome.landed : _TimeoutOutcome.notLanded;
@@ -1126,6 +1152,24 @@ class MutationSyncer implements MutationHandler {
     );
   }
 
+  bool _deleteAwaitsAnswer(PendingMutation mutation) {
+    for (final change
+        in mutation.optimisticChanges ?? const <OptimisticChange>[]) {
+      if (change.type != OptimisticChangeType.delete) continue;
+      final table = _cache.getTableByName(change.tableName);
+      final oldJson = change.oldRowJson;
+      if (table == null || oldJson == null) continue;
+      final target = table.rowFromJson(oldJson);
+      if (target == null) continue;
+      final pk = table.decoder.getPrimaryKey(target);
+      if (_optimisticState.rowAnswerFor(change.tableName, pk, oldJson) ==
+          RowAnswer.notKnownYet) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   Future<_SyncStep> _processMutation(
     PendingMutation mutation,
     List<MutationSyncResult> cycleFailures,
@@ -1136,6 +1180,9 @@ class MutationSyncer implements MutationHandler {
     }
     if (_connection.state is! Connected) {
       SdkLogger.d('Connection lost during sync. Pausing queue.');
+      return _SyncStep.pauseQueue;
+    }
+    if (_deleteAwaitsAnswer(mutation)) {
       return _SyncStep.pauseQueue;
     }
 
