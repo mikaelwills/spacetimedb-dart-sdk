@@ -454,6 +454,7 @@ void main() {
       );
       await subscribeA.timeout(const Duration(seconds: 2));
 
+      final sentBefore = connection.sentMessages.length;
       unawaited(
         manager.reducers
             .call(
@@ -469,8 +470,7 @@ void main() {
             )
             .then<void>((_) {}, onError: (Object _) {}),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      final requestId = connection.getLastSentRequestId();
+      final requestId = await _sendAfter(connection, sentBefore);
 
       connection.simulateIncoming(
         _reducerCommittedNoQuerySets(requestId: requestId),
@@ -506,6 +506,7 @@ void main() {
       );
       await subscribeA.timeout(const Duration(seconds: 2));
 
+      final sentBefore = connection.sentMessages.length;
       unawaited(
         manager.reducers
             .call(
@@ -520,8 +521,7 @@ void main() {
             )
             .then<void>((_) {}, onError: (Object _) {}),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      final firstRequestId = connection.getLastSentRequestId();
+      final firstRequestId = await _sendAfter(connection, sentBefore);
 
       await Future<void>.delayed(const Duration(milliseconds: 300));
       final beforeResend = connection.sentMessages.length;
@@ -572,6 +572,7 @@ void main() {
       );
       await subscribeA.timeout(const Duration(seconds: 2));
 
+      final sentBefore = connection.sentMessages.length;
       unawaited(
         manager.reducers
             .call(
@@ -586,8 +587,7 @@ void main() {
             )
             .then<void>((_) {}, onError: (Object _) {}),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      final firstRequestId = connection.getLastSentRequestId();
+      final firstRequestId = await _sendAfter(connection, sentBefore);
       await Future<void>.delayed(const Duration(milliseconds: 300));
 
       unawaited(manager.syncPendingMutations());
@@ -636,6 +636,7 @@ void main() {
         );
         await subscribeA.timeout(const Duration(seconds: 2));
 
+        final sentBefore = connection.sentMessages.length;
         unawaited(
           manager.reducers
               .call(
@@ -652,8 +653,7 @@ void main() {
               )
               .then<void>((_) {}, onError: (Object _) {}),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        final requestId = connection.getLastSentRequestId();
+        final requestId = await _sendAfter(connection, sentBefore);
 
         connection.simulateIncoming(
           _reducerCommitted(
@@ -702,6 +702,7 @@ void main() {
       );
       await subscribeA.timeout(const Duration(seconds: 2));
 
+      final sentBefore = connection.sentMessages.length;
       unawaited(
         manager.reducers
             .call(
@@ -718,8 +719,7 @@ void main() {
             )
             .then<void>((_) {}, onError: (Object _) {}),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      final requestId = connection.getLastSentRequestId();
+      final requestId = await _sendAfter(connection, sentBefore);
 
       connection.simulateIncoming(
         _reducerCommittedNoQuerySets(requestId: requestId),
@@ -764,6 +764,7 @@ void main() {
         );
         await subscribeA.timeout(const Duration(seconds: 2));
 
+        final sentBefore = connection.sentMessages.length;
         unawaited(
           manager.reducers
               .call(
@@ -779,8 +780,7 @@ void main() {
               )
               .then<void>((_) {}, onError: (Object _) {}),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        final firstRequestId = connection.getLastSentRequestId();
+        final firstRequestId = await _sendAfter(connection, sentBefore);
 
         await Future<void>.delayed(const Duration(milliseconds: 300));
         final beforeResend = connection.sentMessages.length;

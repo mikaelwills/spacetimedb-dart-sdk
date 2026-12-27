@@ -60,6 +60,8 @@ class MutationSyncer implements MutationHandler {
   static const Duration snapshotFlushWindow = Duration(seconds: 2);
   final Set<String> _dirtySnapshotTables = {};
   Timer? _snapshotFlushTimer;
+  Timer? _snapshotRetryTimer;
+  int _snapshotRetryAttempt = 0;
   Future<void> _snapshotFlushes = Future<void>.value();
 
   final StreamController<SyncState> _syncStateController =
@@ -406,10 +408,15 @@ class MutationSyncer implements MutationHandler {
   static String tagSnapshotName(String tableName) => '__tags__$tableName';
 
   Future<void> dispose() async {
-    if (!_disposed) await flushPendingSnapshots();
+    if (!_disposed) {
+      await flushPendingSnapshots();
+      await flushPendingSnapshots();
+    }
     _disposed = true;
     _snapshotFlushTimer?.cancel();
     _snapshotFlushTimer = null;
+    _snapshotRetryTimer?.cancel();
+    _snapshotRetryTimer = null;
     cancelRetry();
     _syncStateController.close();
     _mutationSyncResultController.close();
@@ -439,6 +446,23 @@ class MutationSyncer implements MutationHandler {
     if (_dirtySnapshotTables.isNotEmpty) return;
     _snapshotFlushTimer?.cancel();
     _snapshotFlushTimer = null;
+    _snapshotRetryTimer?.cancel();
+    _snapshotRetryTimer = null;
+  }
+
+  void _scheduleSnapshotRetry() {
+    if (_disposed || _snapshotRetryTimer != null) return;
+    final delay = retryDelayForAttempt(_snapshotRetryAttempt);
+    _snapshotRetryAttempt++;
+    SdkLogger.w(
+      'Offline copy save failed for ${_dirtySnapshotTables.length} table(s), '
+      'retrying in ${delay.inMilliseconds}ms',
+    );
+    _snapshotRetryTimer = Timer(delay, () {
+      _snapshotRetryTimer = null;
+      if (_disposed) return;
+      unawaited(flushPendingSnapshots());
+    });
   }
 
   List<Map<String, dynamic>> _releaseOwnedRetainedInserts(
@@ -463,14 +487,23 @@ class MutationSyncer implements MutationHandler {
   }
 
   Future<void> _writeTableSnapshots(Iterable<String> tableNames) async {
+    var anyFailed = false;
     for (final tableName in tableNames.toList()) {
       if (_disposed) return;
       try {
         await _writeTableSnapshot(tableName);
       } catch (e) {
         SdkLogger.e('Error persisting snapshot of "$tableName": $e');
-        if (e is Exception) _dirtySnapshotTables.add(tableName);
+        if (e is Exception) {
+          _dirtySnapshotTables.add(tableName);
+          anyFailed = true;
+        }
       }
+    }
+    if (anyFailed) {
+      _scheduleSnapshotRetry();
+    } else {
+      _snapshotRetryAttempt = 0;
     }
   }
 
