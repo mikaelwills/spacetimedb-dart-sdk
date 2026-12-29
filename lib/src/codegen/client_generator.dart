@@ -182,9 +182,39 @@ class ClientGenerator {
     });
   }
 
+  /// The members that the generated client has itself. A table or a view of
+  /// one of these names gets a getter with the suffix `Table`.
+  static const _clientMembers = {
+    'connection',
+    'subscriptions',
+    'reducers',
+    'procedures',
+    'reducerEmitter',
+    'identity',
+    'address',
+    'token',
+    'hasOfflineStorage',
+    'syncState',
+    'onSyncStateChanged',
+    'onMutationSyncResult',
+    'clearSyncErrors',
+    'create',
+    'connect',
+    'disconnect',
+    'dispose',
+    'logout',
+    'getAuthUrl',
+    'parseTokenFromCallback',
+  };
+
+  static String _tableMemberName(String name) {
+    final member = toSafeMemberName(toCamelCase(name));
+    return _clientMembers.contains(member) ? '${member}Table' : member;
+  }
+
   void _addTableGetters(ClassBuilder b) {
     for (final table in schema.tables) {
-      final tableName = toSafeMemberName(toCamelCase(table.name));
+      final tableName = _tableMemberName(table.name);
       final className = toPascalCase(table.name);
       b.methods.add(
         Method(
@@ -205,7 +235,7 @@ class ClientGenerator {
       final rowType = _viewGenerator.getViewRowType(view);
       if (rowType == null) continue;
 
-      final viewName = toSafeMemberName(toCamelCase(view.name));
+      final viewName = _tableMemberName(view.name);
       final pattern = _viewGenerator.getViewReturnPattern(view);
 
       if (view.params.elements.isNotEmpty) {
