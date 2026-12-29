@@ -209,6 +209,7 @@ class TableCache<T> {
       inserts,
       protectedKeys: protectedKeys,
       reconcile: reconcile,
+      querySetId: querySetId,
       onProtectedKeyCommitted: onProtectedKeyCommitted,
     );
 
@@ -615,7 +616,7 @@ class TableCache<T> {
   /// print('Total notes: ${noteTable.count()}');
   /// ```
   int count() {
-    return hasPrimaryKey ? _rowsByPrimaryKey.length : _rows.length;
+    return hasPrimaryKey ? _rowsByPrimaryKey.length : _noPkEntries().length;
   }
 
   /// Finds a row by its primary key
@@ -640,7 +641,9 @@ class TableCache<T> {
   /// }
   /// ```
   Iterable<T> iter() {
-    return hasPrimaryKey ? _rowsByPrimaryKey.values : _rows.map((e) => e.row);
+    return hasPrimaryKey
+        ? _rowsByPrimaryKey.values
+        : _noPkEntries().map((e) => e.row);
   }
 
   Iterable<Map<String, dynamic>?> rowJsons() => [
@@ -661,7 +664,7 @@ class TableCache<T> {
       if (primaryKey != null) {
         _evictRow(primaryKey);
       } else {
-        _removeUntaggedNoPkRow(row);
+        _removeUntaggedNoPkRow(row, null);
       }
     }
   }
@@ -693,12 +696,14 @@ class TableCache<T> {
     BsatnRowList inserts,
     EventContext context, {
     Set<dynamic>? protectedKeys,
+    int? querySetId,
   }) {
     // Treat initial data as inserts with no deletes
     final changes = _applyChanges(
       BsatnRowList.empty(),
       inserts,
       protectedKeys: protectedKeys,
+      querySetId: querySetId,
     );
     _emitChanges(changes, context);
     return changes.insertedPrimaryKeys;
@@ -735,7 +740,7 @@ class TableCache<T> {
     if (hasPrimaryKey) {
       all = _rowsByPrimaryKey.values.map((row) => decoder.toJson(row)!);
     } else {
-      all = _rows
+      all = _noPkEntries()
           .where(
             (e) =>
                 e.requestId == null || !excludeRequestIds.contains(e.requestId),
@@ -1099,17 +1104,65 @@ class TableCache<T> {
   }
 
   @internal
-  void clearUntaggedNoPkRows() {
+  void clearUntaggedNoPkRows({int? querySetId}) {
     if (hasPrimaryKey) return;
     final before = _rows.length;
-    _rows.removeWhere((e) => e.requestId == null);
+    _rows.removeWhere(
+      (e) =>
+          e.requestId == null &&
+          (querySetId == null ||
+              e.querySetId == null ||
+              e.querySetId == querySetId),
+    );
     if (_rows.length != before) _refreshRowsNotifier();
   }
 
-  void _removeUntaggedNoPkRow(T row) {
-    final i = _rows.indexWhere((e) => e.requestId == null && e.row == row);
+  void _removeUntaggedNoPkRow(T row, int? querySetId) {
+    bool matches(_CachedRow<T> e) => e.requestId == null && e.row == row;
+    var i = _rows.indexWhere((e) => matches(e) && e.querySetId == querySetId);
+    if (i < 0) i = _rows.indexWhere((e) => matches(e) && e.querySetId == null);
     if (i >= 0) _rows.removeAt(i);
   }
+
+  /// Removes the rows that only [querySetId] holds in a table without a
+  /// primary key. With [retain] the rows stay, owned by no query set.
+  @internal
+  void dropNoPkQuerySet(
+    int querySetId, {
+    bool retain = false,
+    EventContext? deleteContext,
+  }) {
+    if (hasPrimaryKey) return;
+    final dropped = _rows.where((e) => e.querySetId == querySetId).toList();
+    if (dropped.isEmpty) return;
+    if (retain) {
+      for (final entry in dropped) {
+        entry.querySetId = _noPkRowHeldByOther(entry) ? querySetId : null;
+      }
+      _rows.removeWhere((e) => e.querySetId == querySetId);
+      _refreshRowsNotifier();
+      return;
+    }
+    _rows.removeWhere((e) => e.querySetId == querySetId);
+    _unsubscribeEvictionCount += dropped.length;
+    if (deleteContext == null) {
+      _refreshRowsNotifier();
+      return;
+    }
+    final changes = _RowChanges<T>();
+    for (final entry in dropped) {
+      if (!_noPkRowHeld(entry.row)) changes.deleted.add(entry.row);
+    }
+    _emitChanges(changes, deleteContext);
+  }
+
+  bool _noPkRowHeldByOther(_CachedRow<T> entry) => _rows.any(
+    (e) =>
+        !identical(e, entry) &&
+        e.requestId == null &&
+        e.querySetId != entry.querySetId &&
+        e.row == entry.row,
+  );
 
   bool _jsonEquals(Map<String, dynamic> a, Map<String, dynamic> b) {
     if (a.length != b.length) return false;
@@ -1151,8 +1204,33 @@ class TableCache<T> {
   void _refreshRowsNotifier() {
     rows.value = hasPrimaryKey
         ? List<T>.of(_rowsByPrimaryKey.values)
-        : _rows.map((e) => e.row).toList();
+        : _noPkEntries().map((e) => e.row).toList();
   }
+
+  /// The rows of a table without a primary key, each one once.
+  ///
+  /// The server sends a row once for each query set that matches it, and the
+  /// cache keeps one entry per query set so that each set can remove its own.
+  /// A table is a set, so equal rows from two query sets are the same row.
+  Iterable<_CachedRow<T>> _noPkEntries() {
+    int? firstOwner;
+    var shared = false;
+    for (final entry in _rows) {
+      final owner = entry.querySetId;
+      if (owner == null) continue;
+      firstOwner ??= owner;
+      if (owner != firstOwner) {
+        shared = true;
+        break;
+      }
+    }
+    if (!shared) return _rows;
+    final seen = <T>{};
+    return _rows.where((e) => e.querySetId == null || seen.add(e.row)).toList();
+  }
+
+  bool _noPkRowHeld(T row) =>
+      _rows.any((e) => e.requestId == null && e.row == row);
 
   void _removeRowNotifier(dynamic primaryKey) {
     final removed = _rowNotifiers.remove(primaryKey);
@@ -1227,9 +1305,15 @@ class TableCache<T> {
     Set<dynamic>? protectedKeys,
     bool reconcile = false,
     bool Function(T a, T b)? sameRow,
+    int? querySetId,
     void Function(dynamic primaryKey, Map<String, dynamic>? committedRowJson)?
     onProtectedKeyCommitted,
   }) {
+    // True when another query set holds rows of this table without a primary
+    // key: only then can a row of this change be in the table a second time.
+    final noPkShared =
+        !hasPrimaryKey &&
+        _rows.any((e) => e.requestId == null && e.querySetId != querySetId);
     final isSame = sameRow ?? (T a, T b) => a == b;
     final changes = _RowChanges<T>();
     final oldValues = <dynamic, T>{};
@@ -1267,8 +1351,8 @@ class TableCache<T> {
           alreadyGoneKeys.add(primaryKey);
         }
       } else {
-        _removeUntaggedNoPkRow(row);
-        changes.deleted.add(row);
+        _removeUntaggedNoPkRow(row, querySetId);
+        if (!noPkShared || !_noPkRowHeld(row)) changes.deleted.add(row);
       }
     }
 
@@ -1308,8 +1392,8 @@ class TableCache<T> {
         }
         _rowsByPrimaryKey[primaryKey] = row;
       } else {
-        changes.inserted.add(row);
-        _rows.add(_CachedRow(row));
+        if (!noPkShared || !_noPkRowHeld(row)) changes.inserted.add(row);
+        _rows.add(_CachedRow(row, querySetId: querySetId));
       }
     }
 
@@ -1366,9 +1450,14 @@ class TableCache<T> {
 }
 
 class _CachedRow<T> {
-  _CachedRow(this.row, {this.requestId});
+  _CachedRow(this.row, {this.requestId, this.querySetId});
   final T row;
   String? requestId;
+
+  /// The query set that sent this row of a table without a primary key.
+  /// Null for a row that no live query set owns (loaded from disk, optimistic
+  /// or retained after an unsubscribe).
+  int? querySetId;
 }
 
 class _RowChanges<T> {

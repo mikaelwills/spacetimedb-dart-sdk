@@ -1065,12 +1065,16 @@ class SubscriptionManager {
               ),
         );
       } else {
-        _optimisticState.clearNonOptimisticRows(tableName);
+        _optimisticState.clearNonOptimisticRows(
+          tableName,
+          querySetId: querySetId,
+        );
         if (merged != null) {
           table.applyInitialData(
             inserts,
             context,
             protectedKeys: protectedKeys,
+            querySetId: querySetId,
           );
         }
       }
@@ -1134,7 +1138,14 @@ class SubscriptionManager {
         ? _reconnectContext()
         : null;
     for (final table in cache.allTables) {
-      if (!table.hasPrimaryKey) continue;
+      if (!table.hasPrimaryKey) {
+        table.dropNoPkQuerySet(
+          querySetId,
+          retain: retainQueries != null,
+          deleteContext: deleteContext,
+        );
+        continue;
+      }
       table.dropQuerySet(
         querySetId,
         protectedKeys: _optimisticState.optimisticPrimaryKeysForTable(

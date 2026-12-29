@@ -17,6 +17,7 @@ import 'note.dart';
 import 'optional_item.dart';
 import 'owned_item.dart';
 import 'scheduled_task.dart';
+import 'score_line.dart';
 import 'session_marker.dart';
 import 'single_field.dart';
 import 'stage.dart';
@@ -125,6 +126,10 @@ class SpacetimeDbClient {
     );
   }
 
+  TableCache<ScoreLine> get scoreLine {
+    return subscriptions.cache.getTableByTypedName<ScoreLine>('score_line');
+  }
+
   TableCache<SessionMarker> get sessionMarker {
     return subscriptions.cache.getTableByTypedName<SessionMarker>(
       'session_marker',
@@ -231,6 +236,10 @@ class SpacetimeDbClient {
       'scheduled_task',
       ScheduledTaskDecoder(),
     );
+    subscriptionManager.cache.registerDecoder<ScoreLine>(
+      'score_line',
+      ScoreLineDecoder(),
+    );
     subscriptionManager.cache.registerDecoder<SessionMarker>(
       'session_marker',
       SessionMarkerDecoder(),
@@ -260,6 +269,7 @@ class SpacetimeDbClient {
     );
 
     subscriptionManager.reducerRegistry.register(addOwnedItemDef);
+    subscriptionManager.reducerRegistry.register(addScoreLineDef);
     subscriptionManager.reducerRegistry.register(bulkInsertEntitiesDef);
     subscriptionManager.reducerRegistry.register(createCadenceItemDef);
     subscriptionManager.reducerRegistry.register(createFolderDef);
@@ -272,6 +282,7 @@ class SpacetimeDbClient {
     subscriptionManager.reducerRegistry.register(deleteAllNotesDef);
     subscriptionManager.reducerRegistry.register(deleteFolderDef);
     subscriptionManager.reducerRegistry.register(deleteNoteDef);
+    subscriptionManager.reducerRegistry.register(deleteScoreLinesDef);
     subscriptionManager.reducerRegistry.register(diagInsertFiveDef);
     subscriptionManager.reducerRegistry.register(mixedNoteBatchDef);
     subscriptionManager.reducerRegistry.register(moveToDef);

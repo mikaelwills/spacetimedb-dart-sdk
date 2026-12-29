@@ -500,12 +500,12 @@ class OptimisticStateManager {
     return touchedTables;
   }
 
-  void clearNonOptimisticRows(String tableName) {
+  void clearNonOptimisticRows(String tableName, {int? querySetId}) {
     final table = _cache.getTableByName(tableName);
     if (table == null) return;
 
     if (!table.hasPrimaryKey) {
-      table.clearUntaggedNoPkRows();
+      table.clearUntaggedNoPkRows(querySetId: querySetId);
       return;
     }
     final optimisticPKs = optimisticPrimaryKeysForTable(tableName);
