@@ -36,6 +36,30 @@ class Reducers {
     );
   }
 
+  /// Calls the `add_score_line` reducer.
+  ///
+  /// Returns a [TransactionResult] on success. Throws
+  /// [SpacetimeDbReducerException] if the reducer returns `Failed` or
+  /// `InternalError`. The returned status is one of `Committed`,
+  /// `Pending` (queued to offline storage), or `Dropped` (skipped via
+  /// `dropIfOffline: true` while offline).
+  Future<TransactionResult> addScoreLine({
+    required String team,
+    required int points,
+    List<OptimisticChange>? optimisticChanges,
+    bool dropIfOffline = false,
+  }) async {
+    final encoder = BsatnEncoder();
+    encoder.writeString(team);
+    encoder.writeU32(points);
+    return await _reducerCaller.call(
+      addScoreLineDef.name,
+      encoder.toBytes(),
+      optimisticChanges: optimisticChanges,
+      dropIfOffline: dropIfOffline,
+    );
+  }
+
   /// Calls the `bulk_insert_entities` reducer.
   ///
   /// Returns a [TransactionResult] on success. Throws
@@ -315,6 +339,28 @@ class Reducers {
     encoder.writeU32(noteId);
     return await _reducerCaller.call(
       deleteNoteDef.name,
+      encoder.toBytes(),
+      optimisticChanges: optimisticChanges,
+      dropIfOffline: dropIfOffline,
+    );
+  }
+
+  /// Calls the `delete_score_lines` reducer.
+  ///
+  /// Returns a [TransactionResult] on success. Throws
+  /// [SpacetimeDbReducerException] if the reducer returns `Failed` or
+  /// `InternalError`. The returned status is one of `Committed`,
+  /// `Pending` (queued to offline storage), or `Dropped` (skipped via
+  /// `dropIfOffline: true` while offline).
+  Future<TransactionResult> deleteScoreLines({
+    required String team,
+    List<OptimisticChange>? optimisticChanges,
+    bool dropIfOffline = false,
+  }) async {
+    final encoder = BsatnEncoder();
+    encoder.writeString(team);
+    return await _reducerCaller.call(
+      deleteScoreLinesDef.name,
       encoder.toBytes(),
       optimisticChanges: optimisticChanges,
       dropIfOffline: dropIfOffline,
@@ -607,6 +653,18 @@ class Reducers {
     });
   }
 
+  StreamSubscription<void> onAddScoreLine(
+    void Function(EventContext ctx, String team, int points) callback,
+  ) {
+    return _reducerEmitter.on(addScoreLineDef).listen((EventContext ctx) {
+      final event = ctx.event;
+      if (event is! ReducerEvent) return;
+      final args = event.reducerArgs;
+      if (args is! AddScoreLineArgs) return;
+      callback(ctx, args.team, args.points);
+    });
+  }
+
   StreamSubscription<void> onBulkInsertEntities(
     void Function(EventContext ctx, int count) callback,
   ) {
@@ -763,6 +821,18 @@ class Reducers {
       final args = event.reducerArgs;
       if (args is! DeleteNoteArgs) return;
       callback(ctx, args.noteId);
+    });
+  }
+
+  StreamSubscription<void> onDeleteScoreLines(
+    void Function(EventContext ctx, String team) callback,
+  ) {
+    return _reducerEmitter.on(deleteScoreLinesDef).listen((EventContext ctx) {
+      final event = ctx.event;
+      if (event is! ReducerEvent) return;
+      final args = event.reducerArgs;
+      if (args is! DeleteScoreLinesArgs) return;
+      callback(ctx, args.team);
     });
   }
 

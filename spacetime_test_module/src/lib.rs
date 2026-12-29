@@ -539,3 +539,23 @@ pub fn init(ctx: &ReducerContext) {
         status: NoteStatus::Published { published_at: 1234567890 },
     });
 }
+
+/// Table without a primary key — exercises query sets that share such a table.
+#[table(accessor = score_line, public)]
+pub struct ScoreLine {
+    pub team: String,
+    pub points: u32,
+}
+
+#[reducer]
+pub fn add_score_line(ctx: &ReducerContext, team: String, points: u32) {
+    ctx.db.score_line().insert(ScoreLine { team, points });
+}
+
+#[reducer]
+pub fn delete_score_lines(ctx: &ReducerContext, team: String) {
+    let rows: Vec<ScoreLine> = ctx.db.score_line().iter().filter(|row| row.team == team).collect();
+    for row in rows {
+        ctx.db.score_line().delete(row);
+    }
+}

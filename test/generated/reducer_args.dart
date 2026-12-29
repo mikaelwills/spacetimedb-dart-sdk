@@ -20,6 +20,25 @@ class AddOwnedItemArgsDecoder implements ReducerArgDecoder<AddOwnedItemArgs> {
   }
 }
 
+class AddScoreLineArgs {
+  AddScoreLineArgs({required this.team, required this.points});
+
+  final String team;
+
+  final int points;
+}
+
+class AddScoreLineArgsDecoder implements ReducerArgDecoder<AddScoreLineArgs> {
+  const AddScoreLineArgsDecoder();
+
+  @override
+  AddScoreLineArgs decode(BsatnDecoder decoder) {
+    final team = decoder.readString();
+    final points = decoder.readU32();
+    return AddScoreLineArgs(team: team, points: points);
+  }
+}
+
 class BulkInsertEntitiesArgs {
   BulkInsertEntitiesArgs({required this.count});
 
@@ -271,6 +290,23 @@ class DeleteNoteArgsDecoder implements ReducerArgDecoder<DeleteNoteArgs> {
   }
 }
 
+class DeleteScoreLinesArgs {
+  DeleteScoreLinesArgs({required this.team});
+
+  final String team;
+}
+
+class DeleteScoreLinesArgsDecoder
+    implements ReducerArgDecoder<DeleteScoreLinesArgs> {
+  const DeleteScoreLinesArgsDecoder();
+
+  @override
+  DeleteScoreLinesArgs decode(BsatnDecoder decoder) {
+    final team = decoder.readString();
+    return DeleteScoreLinesArgs(team: team);
+  }
+}
+
 class DiagInsertFiveArgs {
   DiagInsertFiveArgs();
 }
@@ -504,6 +540,10 @@ const addOwnedItemDef = ReducerDef<AddOwnedItemArgs>(
   'add_owned_item',
   AddOwnedItemArgsDecoder(),
 );
+const addScoreLineDef = ReducerDef<AddScoreLineArgs>(
+  'add_score_line',
+  AddScoreLineArgsDecoder(),
+);
 const bulkInsertEntitiesDef = ReducerDef<BulkInsertEntitiesArgs>(
   'bulk_insert_entities',
   BulkInsertEntitiesArgsDecoder(),
@@ -551,6 +591,10 @@ const deleteFolderDef = ReducerDef<DeleteFolderArgs>(
 const deleteNoteDef = ReducerDef<DeleteNoteArgs>(
   'delete_note',
   DeleteNoteArgsDecoder(),
+);
+const deleteScoreLinesDef = ReducerDef<DeleteScoreLinesArgs>(
+  'delete_score_lines',
+  DeleteScoreLinesArgsDecoder(),
 );
 const diagInsertFiveDef = ReducerDef<DiagInsertFiveArgs>(
   'diag_insert_five',
